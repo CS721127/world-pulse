@@ -1,0 +1,22 @@
+[project]
+name = "worldpulse"
+version = "0.1.0"
+description = "AI-maintained structured world model"
+requires-python = ">=3.11"
+dependencies = ["httpx", "feedparser", "fastapi", "uvicorn[standard]"]
+
+[project.optional-dependencies]
+dev = ["pytest"]
+
+[project.scripts]
+wp = "worldpulse.cli:main"
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools]
+packages = ["worldpulse"]
+
+[tool.setuptools.package-data]
+worldpulse = ["*.sql"]
