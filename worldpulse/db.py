@@ -29,20 +29,39 @@ def env(key: str) -> str | None:
     return None
 
 
-def _connect(path: Path, schema: str) -> sqlite3.Connection:
+MIGRATIONS = Path(__file__).parent / "migrations"
+
+
+def migrate(con: sqlite3.Connection, kind: str) -> list[str]:
+    """Apply numbered schema migrations (migrations/<kind>/NNN_name.sql) not yet
+    applied, tracked in PRAGMA user_version. Schema only: data is written by store.py.
+    The M0 base schema stays in schema_<kind>.sql; never edit an applied migration."""
+    current = con.execute("PRAGMA user_version").fetchone()[0]
+    applied = []
+    for f in sorted((MIGRATIONS / kind).glob("[0-9][0-9][0-9]_*.sql")):
+        n = int(f.name[:3])
+        if n <= current:
+            continue
+        con.executescript(f"BEGIN;\n{f.read_text()}\nPRAGMA user_version = {n};\nCOMMIT;")
+        applied.append(f.name)
+    return applied
+
+
+def _connect(path: Path, schema: str, kind: str) -> sqlite3.Connection:
     """Open a database in autocommit mode; store.Store.tx() groups writes into transactions."""
     path.parent.mkdir(parents=True, exist_ok=True)
-    con = sqlite3.connect(path, isolation_level=None, check_same_thread=False)
+    con = sqlite3.connect(path, isolation_level=None, check_same_thread=False, timeout=30)
     con.row_factory = sqlite3.Row
     con.execute("PRAGMA journal_mode=WAL")
     con.execute("PRAGMA foreign_keys=ON")
     con.executescript((Path(__file__).parent / schema).read_text())
+    migrate(con, kind)
     return con
 
 
 def world(path: Path | None = None) -> sqlite3.Connection:
-    return _connect(path or WORLD_DB, "schema_world.sql")
+    return _connect(path or WORLD_DB, "schema_world.sql", "world")
 
 
 def user(path: Path | None = None) -> sqlite3.Connection:
-    return _connect(path or USER_DB, "schema_user.sql")
+    return _connect(path or USER_DB, "schema_user.sql", "user")

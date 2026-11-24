@@ -17,6 +17,7 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
+from .cards import basis
 from . import db
 from .stats import coverage, structure_counts
 
@@ -71,8 +72,26 @@ class Cutoff:
 
 
 def _changes(con, cut: Cutoff) -> list[dict]:
+    """Change-log rows in the period. The log is history and keeps every row; what is counted differs
+    only for merged-away things. A change about a retired event is dropped (the kept event has its
+    own). A change about a live event that sat in a merged thread is attributed to the thread it was
+    merged into. A thread-level change (created, revised) of a merged thread is dropped."""
     where, args = cut.sql()
-    return _rows(con, f"SELECT c.* FROM change_log c WHERE {where}", *args)
+    rows = _rows(con, f"""SELECT c.* FROM change_log c
+        WHERE {where}
+          AND (c.event_id IS NULL OR NOT EXISTS
+               (SELECT 1 FROM events e WHERE e.id = c.event_id AND e.retired_at IS NOT NULL))""", *args)
+    merged = {r[0] for r in con.execute("SELECT id FROM threads WHERE merged_into IS NOT NULL")}
+    if not merged:
+        return rows
+    out = []
+    for c in rows:
+        if c["thread_id"] in merged:
+            if c["event_id"] is None:
+                continue
+            c["thread_id"] = _follow(con, "threads", c["thread_id"])[0]
+        out.append(c)
+    return out
 
 
 def _summary(changes: list[dict]) -> dict:
@@ -116,6 +135,18 @@ def _ai_meta(con, run_id: int, recorded_at: str) -> dict:
             "recorded_at": recorded_at}
 
 
+def _follow(con, table: str, row_id: int) -> tuple[int, int | None]:
+    """Follow merged_into from an event or thread id to the row that stands now.
+    Returns (final id, id the request started from if it was redirected, else None)."""
+    cur = row_id
+    for _ in range(50):   # chains are short; the bound only guards against a corrupt cycle
+        r = con.execute(f"SELECT merged_into FROM {table} WHERE id = ?", (cur,)).fetchone()
+        if r is None or r["merged_into"] is None:
+            break
+        cur = r["merged_into"]
+    return cur, (row_id if cur != row_id else None)
+
+
 def _events(con, event_ids: list[int], new_ids: set[int]) -> list[dict]:
     if not event_ids:
         return []
@@ -128,7 +159,7 @@ def _events(con, event_ids: list[int], new_ids: set[int]) -> list[dict]:
                (SELECT l.kind FROM event_threads l WHERE l.event_id = e.id AND l.invalidated_at IS NULL
                 ORDER BY l.kind DESC LIMIT 1) link_kind
         FROM events e JOIN topics t ON t.id = e.topic_id JOIN domains d ON d.id = t.domain_id
-        WHERE e.id IN ({q}) ORDER BY e.occurred_at DESC, e.id DESC""", *event_ids)
+        WHERE e.id IN ({q}) AND e.retired_at IS NULL ORDER BY e.occurred_at DESC, e.id DESC""", *event_ids)
     sources: dict[int, list] = defaultdict(list)
     for s in _rows(con, f"""
             SELECT es.event_id, es.role, r.id raw_item_id, r.title, r.url, r.published_at,
@@ -171,22 +202,22 @@ def overview(since: Literal["last_visit", "3d", "7d", "all"] = "7d", cursor: int
     threads_by_topic: dict[int, list] = defaultdict(list)
     for th in _rows(con, """
             SELECT th.id, th.title, th.status, th.topic_id,
-                   COUNT(l.id) event_count, MAX(e.occurred_at) latest_event,
+                   COUNT(e.id) event_count, MAX(e.occurred_at) latest_event,
                    SUM(CASE WHEN e.status = 'unverified' THEN 1 ELSE 0 END) unverified_count
             FROM threads th
             LEFT JOIN event_threads l ON l.thread_id = th.id AND l.invalidated_at IS NULL
-            LEFT JOIN events e ON e.id = l.event_id
-            WHERE th.status != 'rejected'
+            LEFT JOIN events e ON e.id = l.event_id AND e.retired_at IS NULL
+            WHERE th.status != 'rejected' AND th.merged_into IS NULL
             GROUP BY th.id"""):
         th["latest_event_date"] = (th.pop("latest_event") or "")[:10] or None
         th["changes"] = _summary(by_thread.get(th["id"], []))
         threads_by_topic[th["topic_id"]].append(th)
 
     unattached = dict(con.execute("""
-        SELECT e.topic_id, COUNT(*) FROM events e WHERE NOT EXISTS
+        SELECT e.topic_id, COUNT(*) FROM events e WHERE e.retired_at IS NULL AND NOT EXISTS
           (SELECT 1 FROM event_threads l WHERE l.event_id = e.id AND l.invalidated_at IS NULL)
         GROUP BY e.topic_id""").fetchall())
-    event_counts = dict(con.execute("SELECT topic_id, COUNT(*) FROM events GROUP BY topic_id").fetchall())
+    event_counts = dict(con.execute("SELECT topic_id, COUNT(*) FROM events WHERE retired_at IS NULL GROUP BY topic_id").fetchall())
     unattached_changes: dict[int, list] = defaultdict(list)
     for c in changes:
         if c["topic_id"] and not c["thread_id"] and c["change_type"] in ("event_added", "status_changed"):
@@ -215,12 +246,14 @@ def overview(since: Literal["last_visit", "3d", "7d", "all"] = "7d", cursor: int
                         "changes": _summary([c for c in changes if c["domain_id"] == d["id"]])})
     latest = con.execute("SELECT MAX(id) FROM change_log").fetchone()[0] or 0
     return {"cutoff": cut.describe(), "latest_change_id": latest, "domains": domains,
-            "data_through": con.execute("SELECT MAX(occurred_at) FROM events").fetchone()[0]}
+            "data_through": con.execute("SELECT MAX(occurred_at) FROM events WHERE retired_at IS NULL").fetchone()[0]}
 
 
 @app.get("/api/threads/{thread_id}")
 def thread(thread_id: int, since: Literal["last_visit", "3d", "7d", "all"] = "7d", cursor: int | None = None):
     con = world()
+    requested = thread_id
+    thread_id, redirected_from = _follow(con, "threads", thread_id)
     th = con.execute("""SELECT th.*, t.name topic, t.id topic_id, d.name domain FROM threads th
                         JOIN topics t ON t.id = th.topic_id JOIN domains d ON d.id = t.domain_id
                         WHERE th.id = ?""", (thread_id,)).fetchone()
@@ -233,10 +266,11 @@ def thread(thread_id: int, since: Literal["last_visit", "3d", "7d", "all"] = "7d
     ids = [r[0] for r in con.execute(
         "SELECT event_id FROM event_threads WHERE thread_id = ? AND invalidated_at IS NULL", (thread_id,))]
     versions = con.execute("SELECT COUNT(*) FROM thread_versions WHERE thread_id = ?", (thread_id,)).fetchone()[0]
-    return {
+    out = {
         "id": th["id"], "title": th["title"], "status": th["status"],
         "topic": {"id": th["topic_id"], "name": th["topic"]}, "domain": th["domain"],
         "state_points": json.loads(v["state_points"]) if v else [],
+        "state_basis": [basis(con, p) for p in json.loads(v["state_points"])] if v else [],
         "drivers": json.loads(v["drivers"]) if v else [],
         "expected_next": json.loads(v["expected_next"]) if v else [],
         "ai": _ai_meta(con, v["run_id"], v["recorded_at"]) if v else None,
@@ -244,6 +278,9 @@ def thread(thread_id: int, since: Literal["last_visit", "3d", "7d", "all"] = "7d
         "cutoff": cut.describe(),
         "events": _events(con, ids, new_ids),
     }
+    if redirected_from is not None:   # a merged thread answers with the thread it was merged into
+        out["redirected_from"] = requested
+    return out
 
 
 @app.get("/api/topics/{topic_id}/events")
@@ -254,7 +291,7 @@ def topic_events(topic_id: int, since: Literal["last_visit", "3d", "7d", "all"] 
     if t is None:
         raise HTTPException(404, "no such topic")
     cut = Cutoff(since, cursor, db.user())
-    ids = [r[0] for r in con.execute("""SELECT e.id FROM events e WHERE e.topic_id = ? AND NOT EXISTS
+    ids = [r[0] for r in con.execute("""SELECT e.id FROM events e WHERE e.topic_id = ? AND e.retired_at IS NULL AND NOT EXISTS
             (SELECT 1 FROM event_threads l WHERE l.event_id = e.id AND l.invalidated_at IS NULL)""", (topic_id,))]
     return {"topic": {"id": t["id"], "name": t["name"], "domain": t["domain"]}, "cutoff": cut.describe(),
             "events": _events(con, ids, _new_event_ids(_changes(con, cut)))}
@@ -263,9 +300,13 @@ def topic_events(topic_id: int, since: Literal["last_visit", "3d", "7d", "all"] 
 @app.get("/api/events/{event_id}")
 def event(event_id: int):
     con = world()
+    requested = event_id
+    event_id, redirected_from = _follow(con, "events", event_id)
     ev = _events(con, [event_id], set())
     if not ev:
         raise HTTPException(404, "no such event")
+    if redirected_from is not None:   # a retired event answers with the event it was merged into
+        ev[0]["redirected_from"] = requested
     ev[0]["status_history"] = _rows(con, "SELECT status, reason, recorded_at FROM event_status_history"
                                          " WHERE event_id = ? ORDER BY id", event_id)
     return ev[0]
@@ -280,11 +321,12 @@ def timeline(mode: Literal["events", "raw"] = "events", since: Literal["last_vis
     if mode == "events":
         where, args = cut.sql("c")
         if cut.after_id is None and cut.after_at is None:
-            ids_sql, ids_args = "SELECT id FROM events", ()
+            ids_sql, ids_args = "SELECT id FROM events WHERE retired_at IS NULL", ()
         elif cut.after_at is not None:
-            ids_sql, ids_args = "SELECT id FROM events WHERE occurred_at >= ?", (cut.after_at,)
+            ids_sql, ids_args = "SELECT id FROM events WHERE retired_at IS NULL AND occurred_at >= ?", (cut.after_at,)
         else:
-            ids_sql = f"SELECT DISTINCT c.event_id FROM change_log c WHERE {where} AND c.event_id IS NOT NULL"
+            ids_sql = ("SELECT DISTINCT c.event_id FROM change_log c JOIN events e ON e.id = c.event_id"
+                       f" WHERE {where} AND e.retired_at IS NULL")
             ids_args = args
         all_ids = [r[0] for r in con.execute(ids_sql, ids_args)]
         total = len(all_ids)
@@ -367,6 +409,84 @@ def stats():
         "sources": coverage(con),
         "runs": _rows(con, "SELECT id, kind, model, prompt_version, started_at, ended_at, note FROM runs ORDER BY id"),
     }
+
+
+# ---------------------------------------------------- pipeline health ----
+GAP_HOURS = 36
+QUIET_DAYS = 7
+
+
+def _hours_since(ts: str | None) -> float | None:
+    if not ts:
+        return None
+    t = datetime.fromisoformat(ts.replace("Z", "+00:00"))
+    if t.tzinfo is None:
+        t = t.replace(tzinfo=timezone.utc)
+    return round((datetime.now(timezone.utc) - t).total_seconds() / 3600, 1)
+
+
+@app.get("/api/health")
+def health():
+    """Operational state only: when collection last succeeded and how each source is doing."""
+    con = world()
+    last_ok = con.execute("SELECT MAX(ended_at) FROM runs WHERE kind = 'daily' AND ended_at IS NOT NULL"
+                          " AND note LIKE '%\"ok\": true%'").fetchone()[0]
+    last = con.execute("SELECT id, started_at, ended_at FROM runs WHERE kind = 'daily' ORDER BY id DESC LIMIT 1"
+                       ).fetchone()
+    gap = _hours_since(last_ok)
+    sources = _rows(con, """
+        SELECT s.key, s.name, s.tier, s.active, st.last_ok_at, st.last_error, st.last_error_at,
+               COALESCE(st.fail_streak, 0) fail_streak, st.items_last_run,
+               (SELECT MAX(published_at) FROM raw_items r WHERE r.source_id = s.id) latest_item,
+               (SELECT COUNT(*) FROM raw_items r WHERE r.source_id = s.id) items
+        FROM sources s LEFT JOIN source_state st ON st.source_id = s.id ORDER BY s.key""")
+    now_iso = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    for s in sources:
+        quiet = _hours_since(min(s["latest_item"], now_iso)) if s["latest_item"] else None
+        s["hours_since_ok"] = _hours_since(s["last_ok_at"])
+        s["days_since_item"] = round(quiet / 24, 1) if quiet is not None else None
+        s["state"] = ("failing" if s["fail_streak"] else
+                      "never_run" if not s["last_ok_at"] else
+                      "quiet" if quiet is None or quiet > QUIET_DAYS * 24 else "ok")
+    return {
+        "last_success_at": last_ok,
+        "hours_since_success": gap,
+        "stale": gap is None or gap > GAP_HOURS,
+        "never_run": last is None,
+        "gap_hours": GAP_HOURS,
+        "last_run": dict(last) if last else None,
+        "sources": sources,
+    }
+
+
+@app.get("/api/runs")
+def runs(limit: int = Query(30, ge=1, le=200)):
+    con = world()
+    out = []
+    for r in con.execute("SELECT * FROM runs WHERE kind = 'daily' ORDER BY id DESC LIMIT ?", (limit,)):
+        note = {}
+        try:
+            note = json.loads(r["note"] or "{}")
+        except json.JSONDecodeError:
+            pass
+        stages = {s["stage"]: {"counts": json.loads(s["counts"] or "{}"), "error": s["error"],
+                               "started_at": s["started_at"], "ended_at": s["ended_at"]}
+                  for s in con.execute("SELECT * FROM run_stages WHERE run_id = ?", (r["id"],))}
+        u = con.execute("SELECT COUNT(*) calls, SUM(ok) ok, SUM(COALESCE(input_tokens,0)) tin,"
+                        " SUM(COALESCE(output_tokens,0)) tout, SUM(COALESCE(duration_ms,0)) ms FROM llm_calls"
+                        " WHERE run_id = ?", (r["id"],)).fetchone()
+        out.append({
+            "id": r["id"], "model": r["model"], "prompt_version": r["prompt_version"],
+            "started_at": r["started_at"], "ended_at": r["ended_at"], "ok": bool(note.get("ok")),
+            "seconds": note.get("seconds"), "stages": stages,
+            "usage": {"calls": u["calls"], "failed_calls": (u["calls"] or 0) - (u["ok"] or 0),
+                      "input_tokens": u["tin"] or 0, "output_tokens": u["tout"] or 0,
+                      "model_seconds": round((u["ms"] or 0) / 1000, 1)},
+        })
+    suggestions = _rows(con, "SELECT ts.name, ts.domain, COUNT(*) n, MAX(ts.recorded_at) last, MIN(r.title) example"
+                             " FROM topic_suggestions ts JOIN raw_items r ON r.id = ts.raw_item_id"
+                             " GROUP BY ts.name, ts.domain ORDER BY n DESC, last DESC LIMIT 20")
+    return {"runs": out, "topic_suggestions": suggestions}
 
 
 # ------------------------------------------------------ built frontend ----

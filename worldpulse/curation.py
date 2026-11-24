@@ -415,7 +415,7 @@ def import_curation(con: sqlite3.Connection, path: Path, *, dry_run: bool = Fals
 
 
 # ------------------------------------------------------------- export-gold --
-def export_gold(con: sqlite3.Connection, out: Path) -> dict:
+def export_gold(con: sqlite3.Connection, out: Path, corrections: Path | None = None) -> dict:
     runs = con.execute("SELECT * FROM runs WHERE kind = 'backfill' ORDER BY id").fetchall()
     if not runs:
         raise SystemExit("no backfill run to export")
@@ -429,13 +429,21 @@ def export_gold(con: sqlite3.Connection, out: Path) -> dict:
     links = {r["event_id"]: r for r in con.execute(
         "SELECT l.event_id, l.thread_id, l.kind, th.title FROM event_threads l JOIN threads th ON th.id = l.thread_id"
         " WHERE l.invalidated_at IS NULL AND th.status != 'rejected' ORDER BY l.kind DESC")}
+    # The gold set is frozen to what the backfill saw: items fetched before the first
+    # backfill run started, and backfill events only (later daily runs may extend them).
+    cutoff = runs[0]["started_at"]
+    rows = [r for r in window_items(con, datetime.fromisoformat(w_from), None)
+            if con.execute("SELECT fetched_at FROM raw_items WHERE id = ?", (r["id"],)).fetchone()[0] <= cutoff]
+    in_window = {r["id"] for r in rows}
     sources = defaultdict(list)
     item_event = {}
-    for r in con.execute("SELECT event_id, raw_item_id, role FROM event_sources"):
+    for r in con.execute("SELECT es.event_id, es.raw_item_id, es.role FROM event_sources es"
+                         " JOIN events e ON e.id = es.event_id WHERE e.is_backfill = 1"):
+        if r["raw_item_id"] not in in_window:
+            continue
         sources[r["event_id"]].append({"id": r["raw_item_id"], "role": r["role"]})
         item_event[r["raw_item_id"]] = r["event_id"]
 
-    rows = window_items(con, datetime.fromisoformat(w_from), None)
     gold = {
         "version": "gold_v1",
         "exported_at": db.now(),
@@ -456,6 +464,17 @@ def export_gold(con: sqlite3.Connection, out: Path) -> dict:
             "SELECT th.id, th.title, th.status, t.name topic FROM threads th JOIN topics t ON t.id = th.topic_id"
             " ORDER BY th.id")],
     }
+    if corrections is not None:
+        from .adjudicate import apply_corrections
+        human = gold["corrections_applied"]
+        gold = apply_corrections(gold, json.loads(Path(corrections).read_text()), exact_duplicates(rows))
+        gold["note"] = ("Drafted by a model (backfill run), then corrected by blind model adjudication of the"
+                        " places where a pipeline replay disagreed with the draft. Not reviewed by the user"
+                        f" ({human} human correction runs). Agreement with it flatters a model-based pipeline,"
+                        " more so than the draft did.")
+        gold["human_reviewed"] = False
+    else:
+        gold["version"] = "gold_v0_draft" if not gold["corrections_applied"] else gold["version"]
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(json.dumps(gold, indent=1, ensure_ascii=False))
     in_event = sum(1 for r in gold["raw_items"] if r["event_id"])

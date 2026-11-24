@@ -1,0 +1,14 @@
+{
+  "stage": "merge",
+  "description": "Plan 5.4 E1 (tier) and E2 (effort) for merge and consolidate, with triage held fixed at today's cached answers. E3 is not in the plan for merge; the two batch rows vary the largest group per merge call (max_group) and are optional.",
+  "options": {"gating": "merge_recall", "bar": 0.85, "guards": {"merge_precision": 0.95}, "decide_on": "all"},
+  "configs": [
+    {"label": "current", "baseline": true, "note": "today: judge tier, CLI default effort, groups of at most 30, 15 pairs per consolidate call"},
+    {"label": "E1-bulk", "model": "bulk"},
+    {"label": "E1-synth", "model": "synth"},
+    {"label": "E2-judge-low", "effort": "low"},
+    {"label": "E2-judge-high", "effort": "high"},
+    {"label": "E3-group-15", "batch": 15},
+    {"label": "E3-group-45", "batch": 45, "pipeline": {"cons_batch": 25}}
+  ]
+}

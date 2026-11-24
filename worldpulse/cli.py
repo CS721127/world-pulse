@@ -78,6 +78,21 @@ def cmd_stats(args) -> int:
     return 0
 
 
+def cmd_cost(args) -> int:
+    """Read-only: opens the database without applying schema or migrations."""
+    import sqlite3
+
+    from . import cost
+    path = Path(args.db) if args.db else db.WORLD_DB
+    if not path.exists():
+        print(f"{path}: no such database", file=sys.stderr)
+        return 1
+    con = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
+    rep = cost.report(con, days=None if args.all else args.days, since=args.since, budget_tokens=args.budget)
+    print(json.dumps(rep, indent=1) if args.json else cost.render(rep))
+    return 0
+
+
 def cmd_export_items(args) -> int:
     from .curation import export_items
     export_items(db.world(), Path(args.out), _since(args.since), args.until)
@@ -95,8 +110,13 @@ def cmd_import_curation(args) -> int:
 
 
 def cmd_export_gold(args) -> int:
+    if args.v2:
+        from .corrections import export_gold_v2
+        doc = export_gold_v2(db.world(), db.user(), Path("curation/gold_v2.json"))
+        print(json.dumps(doc["counts"], indent=1))
+        return 0
     from .curation import export_gold
-    export_gold(db.world(), Path(args.out))
+    export_gold(db.world(), Path(args.out), Path(args.corrections) if args.corrections else None)
     return 0
 
 
@@ -107,6 +127,330 @@ def cmd_corrections(args) -> int:
     for r in rows:
         print(json.dumps(dict(r), ensure_ascii=False))
     print(f"{len(rows)} correction(s)")
+    return 0
+
+
+def cmd_llm_probe(args) -> int:
+    """M1-1 check: per-call overhead of the model backend, and the cache."""
+    import time as _time
+    from . import llm, pipeline
+    con = db.world()
+    rows = con.execute(f"SELECT {pipeline.ITEM_COLS} FROM raw_items r JOIN sources s ON s.id = r.source_id"
+                       " ORDER BY r.id DESC LIMIT ?", (args.items,)).fetchall()
+    text, lookup, _ = pipeline.topic_listing(con)
+    from . import entities
+    ents = entities.names(con)
+    ent_of = entities.item_entities(con, [r["id"] for r in rows])
+    triage_vars = {"topics": text, "items": "\n".join(pipeline.item_line(r, ents, ent_of[r["id"]]) for r in rows),
+                   "_ids": [r["id"] for r in rows]}
+    out = []
+    nonce = str(int(_time.time()))
+    for tier in args.tiers:
+        for label, prompt, variables, check in (
+                ("empty", "ping", {"nonce": nonce}, lambda o, v: [] if isinstance(o, dict) and o.get("ok") else ["no ok"]),
+                (f"triage x{len(rows)}", "triage", triage_vars, pipeline._check_triage(lookup))):
+            for attempt in ("first", "repeat"):
+                before = con.execute("SELECT COALESCE(MAX(id), 0) FROM llm_calls").fetchone()[0]
+                t0 = _time.monotonic()
+                res = llm.complete_many(con, None, prompt, [variables], check, tier=tier, workers=1)[0]
+                secs = _time.monotonic() - t0
+                calls = con.execute("SELECT * FROM llm_calls WHERE id > ? ORDER BY id", (before,)).fetchall()
+                last = calls[-1] if calls else None
+                out.append({"tier": tier, "model": llm.model_for(tier), "call": label, "attempt": attempt,
+                            "ok": res is not None, "model_calls": len(calls),
+                            "in_tokens": last["input_tokens"] if last else "cache hit",
+                            "out_tokens": last["output_tokens"] if last else "",
+                            "seconds": round(secs, 1),
+                            "usd_list": round(last["cost_usd"], 4) if last and last["cost_usd"] else ""})
+                print(out[-1], flush=True)
+    _table(out, ["tier", "model", "call", "attempt", "ok", "model_calls", "in_tokens", "out_tokens", "seconds",
+                 "usd_list"])
+    return 0
+
+
+def _cfg(args):
+    from .pipeline import Config
+    cfg = Config()
+    for k in ("cap", "low", "high", "top_k", "triage_chunk"):
+        v = getattr(args, k, None)
+        if v is not None:
+            setattr(cfg, k, v)
+    return cfg
+
+
+def cmd_daily(args) -> int:
+    from .daily import run_daily
+    return run_daily(cfg=_cfg(args), skip_ingest=args.skip_ingest, sources=args.source, dry_run=args.dry_run)
+
+
+def cmd_eval(args) -> int:
+    from .evaluate import print_result, run_eval
+    r = run_eval(Path(args.gold) if args.gold else None, _cfg(args))
+    print_result(r)
+    return 0
+
+
+def cmd_seed_entities(args) -> int:
+    from . import entities
+    con = db.world()
+    n = entities.seed(con)
+    rows = con.execute("SELECT id, title, summary FROM raw_items").fetchall()
+    found = entities.match_items(con, rows)
+    print(f"added {n} entities; {sum(1 for v in found.values() if v)} of {len(rows)} items match at least one")
+    return 0
+
+
+def cmd_load_subjects(args) -> int:
+    from . import subjects
+    r = subjects.load(db.world(), Path(args.file) if args.file else subjects.SUBJECTS, dry_run=args.dry_run)
+    for prob in r["problems"]:
+        print(f"problem: {prob}", file=sys.stderr)
+    if not r["ok"]:
+        return 1
+    print(("would load: " if r["dry_run"] else f"run {r['run_id']}: ")
+          + f"{len(r['entities_added'])} entities added, {len(r['aliases_changed'])} alias sets changed,"
+          f" {len(r['threads_set'])} threads given subjects, {len(r.get('scopes_set', []))} scope notes set")
+    return 0
+
+
+def cmd_rematch_entities(args) -> int:
+    from . import entities
+    r = entities.rematch(db.world(), dry_run=args.dry_run)
+    print(json.dumps(r, indent=1, default=str))
+    return 0
+
+
+def cmd_assign(args) -> int:
+    """Assign events to threads. Without --write it is a dry run: model calls go to a scratch copy
+    and nothing is written."""
+    from . import llm, structure
+    from .store import Store
+    con = db.world()
+    cfg = structure.Config()
+    if not args.write:
+        structure.assign(con, None, cfg, dry_run=True)
+        return 0
+    store = Store(con)
+    run_id = store.start_run("daily", llm.model_for("judge"), structure.ASSIGN_VERSION, note="wp assign --write")
+    report = structure.run_assign(con, run_id, cfg)
+    store.end_run(run_id, note=json.dumps({"assign": report}))
+    print(json.dumps(report, indent=1))
+    return 0
+
+
+def cmd_eval_assign(args) -> int:
+    """Replay the assign stage on the date split in data/eval/assign/ (world.db is only read).
+    --rescore FILE scores a saved result again, e.g. once the adjudication exists (no model call)."""
+    from . import evaluate_assign as ea
+    corrections = None if args.no_corrections else ea.CORRECTIONS
+    if args.rescore:
+        r = ea.rescore(json.loads(Path(args.rescore).read_text()), corrections=corrections)
+    else:
+        r = ea.run(corrections=corrections, label=args.label or "", echo=print)
+    print(ea.render(r, disagreements_of="adjudicated" if r.get("corrections") else "draft"))
+    return 0
+
+
+def cmd_discover(args) -> int:
+    """Find new threads among events no thread holds. A dry run unless --write."""
+    from . import discover, llm
+    from .store import Store
+    con = db.world()
+    if not args.write:
+        discover.discover(con, None, discover.Config(), dry_run=True)
+        return 0
+    store = Store(con)
+    p = llm.load_prompt(discover.PROMPT)
+    run_id = store.start_run("daily", f"{llm.model_for(p.tier)}+{llm.model_for('synth')}",
+                             f"{p.version}+{llm.load_prompt(discover.GATE).version}+{llm.load_prompt('verify').version}", note="wp discover --write")
+    report = discover.run_discover(con, run_id, discover.Config())
+    store.end_run(run_id, note=json.dumps({"discover": report}))
+    print(json.dumps(report, indent=1))
+    return 0
+
+
+def cmd_state(args) -> int:
+    """Revise thread state from the events filed since it was written. A dry run unless --write."""
+    from . import llm, threadstate
+    from .store import Store
+    con = db.world()
+    if not args.write:
+        threadstate.update(con, None, threadstate.Config(), dry_run=True)
+        return 0
+    store = Store(con)
+    p = llm.load_prompt(threadstate.PROMPT)
+    run_id = store.start_run("daily", f"{llm.model_for(p.tier)}+{llm.model_for('synth')}",
+                             f"{p.version}+{llm.load_prompt('verify').version}", note="wp state --write")
+    report = threadstate.run_state(con, run_id, threadstate.Config())
+    store.end_run(run_id, note=json.dumps({"state": report}))
+    print(json.dumps(report, indent=1))
+    return 0
+
+
+def cmd_correct(args) -> int:
+    """Apply one correction under a human run; it is recorded (or resolved) in user.db.corrections."""
+    from . import corrections as cx
+    from .store import InvariantError
+    kw = {"link": lambda: {"event": args.event, "thread": args.thread, "relation": args.relation,
+                           "kind": "candidate" if args.candidate else "formal"},
+          "unlink": lambda: {"event": args.event, "thread": args.thread, "revise_state": args.revise_state},
+          "merge-events": lambda: {"keep": args.keep, "absorb": args.absorb},
+          "split-event": lambda: {"event": args.event, "items": [int(x) for x in args.items.split(",")],
+                                  "title": args.title, "date": args.date},
+          "move-event": lambda: {"event": args.event, "topic": args.topic},
+          "status": lambda: {"event": args.event, "status": args.status},
+          "reject-thread": lambda: {"thread": args.thread},
+          "merge-threads": lambda: {"keep": args.keep, "absorb": args.absorb},
+          "rename-thread": lambda: {"thread": args.thread, "title": args.title}}[args.action]()
+    try:
+        out = cx.apply(db.world(), db.user(), args.action.replace("-", "_"), correction_id=args.correction,
+                       reason=args.reason or "", **kw)
+    except (cx.CorrectionError, InvariantError) as e:
+        print(f"not applied: {e}", file=sys.stderr)
+        return 1
+    print(json.dumps(out))
+    return 0
+
+
+def cmd_weekly(args) -> int:
+    """Build the weekly review packet: narrative proposals (synth tier) and suggestions for the user."""
+    from . import weekly
+    r = weekly.run_weekly(db.world())
+    c = r["counts"]
+    print(f"packet: {r['packet']}")
+    print(f"topics triggered {c.get('topics_triggered', 0)}: {c.get('proposals', 0)} proposals,"
+          f" {c.get('no_revision', 0)} no revision needed, {c.get('pending', 0)} without a valid reply;"
+          f" {r['merges']} possible duplicates, {r['quiet']} quiet threads, {r['alias_clashes']} alias clashes")
+    return 0
+
+
+def cmd_review(args) -> int:
+    """List open narrative proposals, or decide one (accept, edit, reject) under a human run."""
+    from . import corrections as cx
+    from . import weekly
+    from .store import InvariantError
+    con = db.world()
+    if args.decision is None:
+        rows = weekly.open_proposals(con)
+        for p in rows:
+            cur = con.execute("SELECT narrative FROM topic_versions WHERE topic_id = ? AND superseded_at IS NULL",
+                              (p["topic_id"],)).fetchone()
+            print(f"proposal {p['id']} · {p['topic']} · {p['rationale']}\n  now:      {cur[0] if cur else '-'}"
+                  f"\n  proposed: {p['narrative']}\n")
+        print(f"{len(rows)} open proposal(s)")
+        return 0
+    if args.id is None:
+        print("give the proposal id", file=sys.stderr)
+        return 1
+    decision = {"accept": "accepted", "edit": "edited", "reject": "rejected"}[args.decision]
+    try:
+        out = weekly.decide(con, db.user(), args.id, decision, narrative=args.text, reason=args.reason or "")
+    except (cx.CorrectionError, InvariantError) as e:
+        print(f"not applied: {e}", file=sys.stderr)
+        return 1
+    print(json.dumps(out))
+    return 0
+
+
+def cmd_audit(args) -> int:
+    """The user's verdicts on samples of what the model built (M2-10). Labels only: nothing is corrected."""
+    from . import audit
+    con, ucon = db.world(), db.user()
+    if args.what == "report":
+        print(audit.render(audit.report(con, ucon)))
+        return 0
+    if args.what == "import":
+        if not args.file:
+            print("give the sheet file", file=sys.stderr)
+            return 1
+        r = audit.import_sheet(con, ucon, Path(args.file).read_text())
+        print(f"{r['stored']} verdicts stored")
+        for prob in r["problems"]:
+            print(f"problem: {prob}", file=sys.stderr)
+        return 1 if r["problems"] else 0
+    items = {"links": lambda: audit.sample_links(con, ucon, args.sample or 50, args.seed),
+             "threads": lambda: audit.sample_threads(con, ucon),
+             "state": lambda: audit.sample_state(con, ucon, args.sample or 20, args.seed)}[args.what]()
+    if args.sheet:
+        Path(args.sheet).write_text(audit.sheet(con, items))
+        print(f"{len(items)} item(s) written to {args.sheet}; fill in the verdicts, then: wp audit import {args.sheet}")
+        return 0
+    r = audit.ask(con, ucon, items)
+    print(f"{r['answered']} verdict(s) stored" + (" (stopped)" if r["stopped"] else ""))
+    return 0
+
+
+def cmd_verify_state(args) -> int:
+    """Check every current state point against its sources. Reports only; world.db is only read."""
+    import sqlite3
+    from collections import Counter
+
+    from . import llm, verify
+    world = sqlite3.connect(f"file:{db.WORLD_DB}?mode=ro", uri=True)
+    world.row_factory = sqlite3.Row
+    out = db.DATA / "eval" / "verify"
+    out.mkdir(parents=True, exist_ok=True)
+    m = llm.Meter()
+    recs = verify.sweep(world, db.world(out / "calls.db"), meter=m)
+    path = out / f"sweep-{datetime.now():%Y%m%d-%H%M%S}.json"
+    path.write_text(json.dumps(recs, indent=1, ensure_ascii=False))
+    for r in recs:
+        if r["verdict"] != "supported":
+            print(f"T{r['thread']} point {r['point']} (run {r['written_by_run']}) {r['verdict']}: {r['text']}\n    {r['problem']}")
+    print(f"{len(recs)} points: {dict(Counter(r['verdict'] for r in recs))}; {m.calls} calls, {m.input_tokens} in /"
+          f" {m.output_tokens} out tokens, {m.model_ms / 1000:.0f} model s, ${m.cost_usd:.2f} list price; {path}")
+    return 0
+
+
+def cmd_eval_discover(args) -> int:
+    """Discovery from nothing on a scratch copy (world.db is only read); scored against the existing threads."""
+    from . import evaluate_discover as ed
+    r = ed.run(args.db, passes=args.passes, label=args.label or "")
+    print(ed.render(r))
+    return 0
+
+
+def cmd_route_eval(args) -> int:
+    """Read-only: routing recall on the current thread links, with no model call."""
+    import sqlite3
+
+    from . import structure
+    con = sqlite3.connect(f"file:{db.WORLD_DB}?mode=ro", uri=True)
+    con.row_factory = sqlite3.Row
+    cfg = structure.Config(**{k: v for k, v in (("floor", args.floor), ("top_k", args.top_k)) if v is not None})
+    print(structure.render(structure.routing_eval(con, cfg, cutoff=args.cutoff)))
+    return 0
+
+
+def cmd_bench(args) -> int:
+    from . import bench
+    try:
+        spec = bench.load_configs(args.configs or f"ops/bench/{args.stage}.json", args.stage)
+        res = bench.run(spec["stage"], spec["configs"], repeat=args.repeat, estimate=args.estimate,
+                        allow_upstream_calls=args.allow_upstream_calls, echo=print, **spec["options"])
+    except bench.BenchError as e:
+        print(f"bench: {e}", file=sys.stderr)
+        return 1
+    print(bench.render(res))
+    return 0
+
+
+def cmd_adjudicate(args) -> int:
+    import contextlib
+    import io
+    import tempfile
+    from . import adjudicate, evaluate
+    from .curation import export_gold
+    world = db.world()
+    tmp = Path(tempfile.mkdtemp(prefix="wp-gold-")) / "draft.json"
+    with contextlib.redirect_stdout(io.StringIO()):
+        draft = export_gold(world, tmp)
+    replay = db.world(evaluate.EVAL_DIR / "replay.db")
+    doc = adjudicate.run(world, replay, draft, Path(args.out))
+    print(f"{doc['cases']} cases judged by {doc['made_by']}")
+    for op, v in doc["summary"].items():
+        print(f"  {op:<16} {json.dumps(v)}")
+    print(f"{len(doc['ops'])} corrections written to {args.out}")
     return 0
 
 
@@ -136,6 +480,15 @@ def main(argv: list[str] | None = None) -> int:
     s = sub.add_parser("stats", help="counts per domain, topic and thread; source coverage")
     s.set_defaults(fn=cmd_stats)
 
+    s = sub.add_parser("cost", help="model use per day and stage: calls, tokens, seconds, list price (read-only)")
+    s.add_argument("--days", type=int, default=14, help="window ending at the last day with calls (default 14)")
+    s.add_argument("--since", help="ISO date; overrides --days")
+    s.add_argument("--all", action="store_true", help="every day on record")
+    s.add_argument("--budget", type=int, help="daily token budget to compare against")
+    s.add_argument("--db", help="another database file, e.g. data/eval/replay.db")
+    s.add_argument("--json", action="store_true")
+    s.set_defaults(fn=cmd_cost)
+
     s = sub.add_parser("export-items", help="write the compact review files for curation")
     s.add_argument("--since", default="2026-10-28")
     s.add_argument("--until", default=None, help="YYYY-MM-DD inclusive (default: everything)")
@@ -149,11 +502,145 @@ def main(argv: list[str] | None = None) -> int:
 
     s = sub.add_parser("export-gold", help="write the gold set used to score M1")
     s.add_argument("--out", default="curation/gold_v1.json")
+    s.add_argument("--corrections", help="apply a corrections file (from wp adjudicate) on top of the draft")
+    s.add_argument("--v2", action="store_true", help="the live period, from corrected and audited rows: curation/gold_v2.json")
     s.set_defaults(fn=cmd_export_gold)
+
+    s = sub.add_parser("adjudicate", help="judge every replay-vs-draft disagreement blind; write gold corrections")
+    s.add_argument("--out", default="curation/gold_corrections_v1.json")
+    s.set_defaults(fn=cmd_adjudicate)
 
     s = sub.add_parser("corrections", help="list open corrections from the UI")
     s.add_argument("--all", action="store_true", help="include resolved ones")
     s.set_defaults(fn=cmd_corrections)
+
+    s = sub.add_parser("llm-probe", help="measure model-call overhead per tier and check the cache")
+    s.add_argument("--tiers", nargs="*", default=["bulk", "judge", "synth"])
+    s.add_argument("--items", type=int, default=30)
+    s.set_defaults(fn=cmd_llm_probe)
+
+    def tuning(s):
+        s.add_argument("--cap", type=int, help="max items triaged per run")
+        s.add_argument("--low", type=float, help="similarity below which reports are different events")
+        s.add_argument("--high", type=float, help="similarity at which reports merge in code")
+        s.add_argument("--top-k", dest="top_k", type=int)
+        s.add_argument("--triage-chunk", dest="triage_chunk", type=int)
+
+    s = sub.add_parser("daily", help="run the M1 pipeline once: ingest, triage, merge, apply, report")
+    s.add_argument("--skip-ingest", action="store_true", help="process stored items only")
+    s.add_argument("--source", action="append", help="ingest only these source keys (repeatable)")
+    s.add_argument("--dry-run", action="store_true", help="run stages 2-5 on a copy and print what would be written")
+    tuning(s)
+    s.set_defaults(fn=cmd_daily)
+
+    s = sub.add_parser("eval", help="replay the M0 window and score it against the gold set")
+    s.add_argument("--gold", help="gold file (default curation/gold_v1.json, else a draft from world.db)")
+    tuning(s)
+    s.set_defaults(fn=cmd_eval)
+
+    s = sub.add_parser("seed-entities", help="load curation/entities_seed_v1.json and match all items")
+    s.set_defaults(fn=cmd_seed_entities)
+
+    s = sub.add_parser("load-subjects", help="load thread subjects and new entities from curation/thread_subjects_v1.json")
+    s.add_argument("file", nargs="?")
+    s.add_argument("--dry-run", action="store_true")
+    s.set_defaults(fn=cmd_load_subjects)
+
+    s = sub.add_parser("rematch-entities", help="recompute item entities with the current matcher (keeps what triage named)")
+    s.add_argument("--dry-run", action="store_true")
+    s.set_defaults(fn=cmd_rematch_entities)
+
+    s = sub.add_parser("assign", help="assign events to threads; a dry run unless --write (M2-4: not yet cleared to write)")
+    s.add_argument("--write", action="store_true", help="write judgments and links to world.db")
+    s.set_defaults(fn=cmd_assign)
+
+    s = sub.add_parser("eval-assign", help="replay the assign stage on the date split and score it (model calls)")
+    s.add_argument("--rescore", help="a saved data/eval/assign/assign-*.json to score again, with no model call")
+    s.add_argument("--no-corrections", action="store_true", help="score against the drafted links only")
+    s.add_argument("--label")
+    s.set_defaults(fn=cmd_eval_assign)
+
+    s = sub.add_parser("discover", help="find new threads among events no thread holds; a dry run unless --write")
+    s.add_argument("--write", action="store_true")
+    s.set_defaults(fn=cmd_discover)
+
+    s = sub.add_parser("state", help="revise thread state from newly filed events; a dry run unless --write")
+    s.add_argument("--write", action="store_true")
+    s.set_defaults(fn=cmd_state)
+
+    s = sub.add_parser("correct", help="apply a correction to the structure under a human run (M2-7)")
+    cs = s.add_subparsers(dest="action", required=True)
+
+    def corr(name, help_):
+        c = cs.add_parser(name, help=help_)
+        c.add_argument("--correction", type=int, help="the flagged correction (user.db) this resolves")
+        c.add_argument("--reason", help="why; kept in the change log")
+        c.set_defaults(fn=cmd_correct)
+        return c
+    c = corr("link", "link an event to a thread (formal unless --candidate)")
+    c.add_argument("event", type=int); c.add_argument("thread", type=int)
+    c.add_argument("--relation", choices=["company", "product", "research_line", "policy_process"])
+    c.add_argument("--candidate", action="store_true")
+    c = corr("unlink", "remove an event from a thread")
+    c.add_argument("event", type=int); c.add_argument("thread", type=int)
+    c.add_argument("--revise-state", action="store_true", help="first write a state version that no longer cites it")
+    c = corr("merge-events", "fold event ABSORB into event KEEP")
+    c.add_argument("keep", type=int); c.add_argument("absorb", type=int)
+    c = corr("split-event", "move some of an event's source items into a new event")
+    c.add_argument("event", type=int); c.add_argument("--items", required=True, help="raw item ids, comma-separated")
+    c.add_argument("--title", required=True)
+    c.add_argument("--date", help="when the new event happened (default: the original event's date)")
+    c = corr("move-event", "change an event's home topic (unlink it from its thread first)")
+    c.add_argument("event", type=int); c.add_argument("--topic", type=int, required=True)
+    c = corr("status", "set an event's status")
+    c.add_argument("event", type=int); c.add_argument("status", choices=["verified", "unverified", "denied", "stale"])
+    c = corr("reject-thread", "the thread is wrong; its events are released")
+    c.add_argument("thread", type=int)
+    c = corr("merge-threads", "fold thread ABSORB into thread KEEP (same topic)")
+    c.add_argument("keep", type=int); c.add_argument("absorb", type=int)
+    c = corr("rename-thread", "correct a thread's title")
+    c.add_argument("thread", type=int); c.add_argument("title")
+
+    s = sub.add_parser("weekly", help="build the weekly review packet (narrative proposals by the synth tier)")
+    s.set_defaults(fn=cmd_weekly)
+
+    s = sub.add_parser("review", help="list open narrative proposals, or accept / edit / reject one")
+    s.add_argument("decision", nargs="?", choices=["accept", "edit", "reject"])
+    s.add_argument("id", nargs="?", type=int)
+    s.add_argument("text", nargs="?", help="the edited narrative (edit only)")
+    s.add_argument("--reason")
+    s.set_defaults(fn=cmd_review)
+
+    s = sub.add_parser("audit", help="your verdicts on samples of the model's work (M2-10)")
+    s.add_argument("what", choices=["links", "threads", "state", "import", "report"])
+    s.add_argument("file", nargs="?", help="the filled sheet (import)")
+    s.add_argument("--sample", type=int, help="how many (default 50 links, 20 state versions)")
+    s.add_argument("--seed", type=int)
+    s.add_argument("--sheet", metavar="FILE", help="write a fill-in sheet instead of asking in the terminal")
+    s.set_defaults(fn=cmd_audit)
+
+    s = sub.add_parser("verify-state", help="check every current state point against its sources (report only; model calls)")
+    s.set_defaults(fn=cmd_verify_state)
+
+    s = sub.add_parser("eval-discover", help="discovery from nothing on a scratch copy, scored against the threads (model calls)")
+    s.add_argument("--db", help="world database to read (default data/world.db)")
+    s.add_argument("--passes", type=int, default=3)
+    s.add_argument("--label")
+    s.set_defaults(fn=cmd_eval_discover)
+
+    s = sub.add_parser("route-eval", help="routing recall: is an event's thread among its candidates? (read-only, no model)")
+    s.add_argument("--floor", type=float)
+    s.add_argument("--top-k", type=int, dest="top_k")
+    s.add_argument("--cutoff", default="2026-11-05", help="date split: threads as of this day")
+    s.set_defaults(fn=cmd_route_eval)
+
+    s = sub.add_parser("bench", help="run one stage under several model settings on the gold set; quality against cost")
+    s.add_argument("stage", help="triage | merge")
+    s.add_argument("--configs", help="configs file (default ops/bench/<stage>.json)")
+    s.add_argument("--repeat", type=int, default=1, help="baseline runs; 2 or more measures the noise floor")
+    s.add_argument("--estimate", action="store_true", help="count what would be called, from the cache only; no model calls")
+    s.add_argument("--allow-upstream-calls", action="store_true")
+    s.set_defaults(fn=cmd_bench)
 
     s = sub.add_parser("serve", help="serve the API and the built web app")
     s.add_argument("--host", default="127.0.0.1")
@@ -162,7 +649,12 @@ def main(argv: list[str] | None = None) -> int:
     s.set_defaults(fn=cmd_serve)
 
     args = p.parse_args(argv)
-    return args.fn(args) or 0
+    from . import llm
+    try:
+        return args.fn(args)
+    except llm.UsageLimit as e:
+        print(f"stopped: {e}. Answers so far are cached; run the same command again after it resets.", file=sys.stderr)
+        return 3 or 0
 
 
 if __name__ == "__main__":

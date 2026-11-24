@@ -1,0 +1,11 @@
+{
+  "stage": "assign",
+  "description": "Plan 5.4 E1 (tier) and E2 (effort) for assign-v1 on the date split of evaluate_assign. Gate: focus-domain recall >= 0.60 with formal-link precision >= 0.90. Scored against the adjudicated membership, which covers only the pairs where the Sonnet baseline disagreed with the draft: a new attachment by another configuration is scored against the draft, which can favour the baseline.",
+  "options": {"decide_on": "all"},
+  "configs": [
+    {"label": "current", "baseline": true, "note": "judge tier (Sonnet), CLI default effort"},
+    {"label": "E1-bulk", "model": "bulk"},
+    {"label": "E2-judge-low", "effort": "low"},
+    {"label": "E1-synth", "model": "synth"}
+  ]
+}

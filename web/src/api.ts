@@ -1,5 +1,5 @@
 import type {
-  EventItem, Overview, RawItem, Since, ThreadDetail, TimelinePage, TopicEvents, Visit,
+  EventItem, Health, Overview, RawItem, Runs, Since, ThreadDetail, TimelinePage, TopicEvents, Visit,
 } from "./types";
 
 async function get<T>(path: string): Promise<T> {
@@ -23,6 +23,8 @@ export const api = {
   timeline: <T extends EventItem | RawItem>(mode: "events" | "raw", since: Since, cursor: number | null,
     offset: number, limit = 100) =>
     get<TimelinePage<T>>(`/api/timeline?mode=${mode}&${sinceQuery(since, cursor)}&offset=${offset}&limit=${limit}`),
+  health: () => get<Health>("/api/health"),
+  runs: () => get<Runs>("/api/runs"),
   visit: async (): Promise<{ previous: Visit | null; current_change_id: number }> => {
     const r = await fetch("/api/visits", { method: "POST" });
     if (!r.ok) throw new Error(`${r.status}`);

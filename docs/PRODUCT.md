@@ -2,7 +2,7 @@
 
 First written 2 Nov 2026 · Revised 11 Nov 2026
 
-This document says what WorldPulse is and why. How it gets built is in `IMPLEMENTATION_PLAN_M0_M1.md`; the engineering reasoning behind that plan is in `FEASIBILITY_AND_ARCHITECTURE.md`. The original Chinese version of this document is kept in `archive/`.
+This document says what WorldPulse is and why. How it gets built is in `IMPLEMENTATION_PLAN_M0_M1.md` and `IMPLEMENTATION_PLAN_M2_PLUS.md`; the engineering reasoning behind that plan is in `FEASIBILITY_AND_ARCHITECTURE.md`. The original Chinese version of this document is kept in `archive/`.
 
 ---
 
@@ -144,6 +144,8 @@ Every rumour has a life: unverified, then confirmed, denied, or closed for lack 
 
 - **Closing for lack of follow-up.** By default 60 days for product launches and leaks, 90 days for funding and acquisition talks, 180 days for policy and regulation. If the rumour names its own date, that date plus 30 days. A closed rumour reopens if new evidence arrives.
 - **Repeated is not confirmed.** One leak repeated by ten outlets is one origin. Credibility counts independent origins, not reports.
+- **Used, and marked.** An unverified report may be true or false, so it is kept and helps build the picture, but anything the AI writes from it names it as a report, carries a mark that it may be wrong, and loses the mark only if it is confirmed. Conflicting reports are shown together.
+- **Checked before it is written.** A second model compares each new sentence of the AI's view with the reports it cites, and sends back what says more than they do. It checks that the AI is faithful to its sources; whether the source was right is decided later, when the outcome is known.
 - **High-risk claims.** Accusations against individuals, major market rumours and similar items that could cause real harm can be kept in full while this is a personal tool. If WorldPulse is ever opened to others, an "unverified" label will not be enough and such items will need display limits.
 
 When a rumour is recorded, the AI states how likely it thinks the claim is. When the outcome is known, that estimate is scored. The life of a rumour is a built-in exam for the AI (section 11).
@@ -304,12 +306,13 @@ Each stage tests one assumption. The next begins only when the previous one hold
 | **M1 · Collection runs by itself** | Daily automatic collection; reports of the same thing merged into events; events filed under topics; alerts when collection fails. | Are events captured and merged correctly, at an acceptable cost? |
 | **M2 · The AI maintains the structure** | Events assigned to threads; thread state and topic narratives kept current; live "since your last visit" with bubbling notes; a way to correct mistakes. | Is the accuracy of the connections good enough to trust? |
 | **M3 · Judgment and projection** | Rumour lifecycle; credibility estimates; expectations and surprise marks; projections log; patterns and the AI reading its own record; the scoreboard. Asking questions and content alerts arrive here. | Do calibration, hit rate and lead time improve over time? |
-| **M4 · Widening** | More sources and domains; tentative cross-field links; fuller personalisation. | Long-term value, and discovery of new directions. |
-| **M5 · Opening up (optional)** | Multiple users. | Decided by how well personal use has gone. |
+| **M4 · Widening** | More sources in the existing domains; tentative cross-field links; the data behind personalisation. New domains follow once this is shown to work. | Long-term value, and discovery of new directions. |
+| **M5 · Interface** | The redesign of the display, postponed until the world model behind it is settled. Until then the existing interface is kept working and unchanged. | Does the finished product deliver the five-to-ten-minute check-in? |
+| **M6 · Opening up (optional)** | Multiple users. | Decided by how well personal use has gone. |
 
-M0 and M1 are specified in `IMPLEMENTATION_PLAN_M0_M1.md`.
+M0 and M1 are specified in `IMPLEMENTATION_PLAN_M0_M1.md`; M2 onward in `IMPLEMENTATION_PLAN_M2_PLUS.md`. (Roadmap revised 16 Nov 2026: the interface phase was added and opening up moved from M5 to M6.)
 
-**How it runs for now.** On the owner's Mac, once a day, with the AI work done through Claude Code. A paid model service replaces that from M3, when judgments need to come from one fixed model for the scores to mean anything.
+**How it runs for now.** On the owner's Mac, once a day, with the AI work done through Claude Code. From M3, judgments need to come from one fixed model for the scores to mean anything; that is done by pinning the model. Whether a paid model service replaces Claude Code is decided at the end of M3, from measured cost and reliability.
 
 ## 16. Built so it can grow
 

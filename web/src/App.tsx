@@ -1,21 +1,24 @@
 import { createContext, useCallback, useContext, useEffect, useRef, useState } from "react";
 import { api, fmtDateTime } from "./api";
-import type { FlagTarget, Since, Visit } from "./types";
+import type { FlagTarget, Health, Since, Visit } from "./types";
 import { FlagDialog } from "./components/FlagDialog";
 import { OverviewView } from "./components/Overview";
 import { ThreadView } from "./components/ThreadView";
 import { TopicView } from "./components/TopicView";
 import { Timeline } from "./components/Timeline";
+import { Pipeline } from "./components/Pipeline";
 
 // ------------------------------------------------------------- routing ----
 export type Route =
   | { view: "structure"; thread?: number; topic?: number; event?: number }
-  | { view: "timeline"; mode: "events" | "raw" };
+  | { view: "timeline"; mode: "events" | "raw" }
+  | { view: "pipeline" };
 
 function parse(hash: string): Route {
   const [path, query] = hash.replace(/^#\/?/, "").split("?");
   const parts = path.split("/").filter(Boolean);
   const params = new URLSearchParams(query ?? "");
+  if (parts[0] === "pipeline") return { view: "pipeline" };
   if (parts[0] === "timeline") return { view: "timeline", mode: params.get("mode") === "raw" ? "raw" : "events" };
   const event = params.get("event") ? Number(params.get("event")) : undefined;
   if (parts[0] === "thread" && parts[1]) return { view: "structure", thread: Number(parts[1]), event };
@@ -24,6 +27,7 @@ function parse(hash: string): Route {
 }
 
 export function href(r: Route): string {
+  if (r.view === "pipeline") return "#/pipeline";
   if (r.view === "timeline") return `#/timeline${r.mode === "raw" ? "?mode=raw" : ""}`;
   const ev = r.event ? `?event=${r.event}` : "";
   if (r.thread) return `#/thread/${r.thread}${ev}`;
@@ -72,6 +76,14 @@ export default function App() {
   const [flagTarget, setFlagTarget] = useState<FlagTarget | null>(null);
   const [toast, setToast] = useState<string | null>(null);
   const visited = useRef(false);
+  const [health, setHealth] = useState<Health | null>(null);
+
+  useEffect(() => {
+    const load = () => api.health().then(setHealth).catch(() => setHealth(null));
+    load();
+    const t = window.setInterval(load, 5 * 60 * 1000);
+    return () => window.clearInterval(t);
+  }, []);
 
   useEffect(() => {
     if (visited.current) return; // StrictMode runs effects twice in development
@@ -108,6 +120,7 @@ export default function App() {
             <a href={href({ view: "timeline", mode: "events" })} className={route.view === "timeline" ? "on" : ""}>
               Timeline
             </a>
+            <a href={href({ view: "pipeline" })} className={route.view === "pipeline" ? "on" : ""}>Pipeline</a>
           </nav>
           <div className="since" role="group" aria-label="Show changes since">
             <span className="since-label">Since</span>
@@ -124,17 +137,31 @@ export default function App() {
         </div>
       </header>
 
+      {health && health.stale && (
+        <div className="run-warning" role="alert">
+          {health.never_run
+            ? <>Daily collection has not run yet. Run <code>wp daily</code> or install the scheduled job.</>
+            : <>Daily collection last succeeded {fmtDateTime(health.last_success_at)}, more than {health.gap_hours} hours
+              ago. New events may be missing. <a href="#/pipeline">See the pipeline</a>.</>}
+        </div>
+      )}
+
       <div className="notice">
+        <span className="last-run">
+          {health?.last_success_at ? <>Last collected {fmtDateTime(health.last_success_at)}</> : <>No daily run yet</>}
+        </span>
+        {" · "}
         {since === "last_visit" ? (
           previous ? (
-            <>Showing changes since your last visit, {fmtDateTime(previous.visited_at)}. The data so far is a
-              backfill, so after your first visit nothing new arrives until daily collection starts (M1).</>
+            <>Showing changes since your last visit, {fmtDateTime(previous.visited_at)}.</>
           ) : previous === null ? (
             <>This is your first recorded visit, so everything counts as new.</>
           ) : null
+        ) : health?.never_run ? (
+          <>The data is a two-week backfill (28 Oct to 13 Nov) until daily collection runs.
+            {since === "7d" ? " Showing the last 7 days by default." : ""}</>
         ) : (
-          <>The data is a two-week backfill (28 Oct to now), so "last visit" shows nothing new after your first
-            visit. {since === "7d" ? "Showing the last 7 days by default." : ""}</>
+          <>{since === "7d" ? "Showing changes from the last 7 days." : since === "3d" ? "Showing changes from the last 3 days." : "Showing everything."}</>
         )}
       </div>
 
@@ -143,6 +170,8 @@ export default function App() {
           <p className="muted pad">Loading…</p>
         ) : route.view === "timeline" ? (
           <Timeline mode={route.mode} />
+        ) : route.view === "pipeline" ? (
+          <Pipeline />
         ) : (
           <div className="split">
             <section className="list-pane" aria-label="Structure">

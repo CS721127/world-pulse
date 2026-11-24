@@ -1,0 +1,15 @@
+{
+  "stage": "triage",
+  "description": "Plan 5.4 E1 (tier), E2 (effort), E3 (items per triage call) for triage. The first configuration is today's: triage-v6 on its own tier (bulk) with no effort set and 40 items per call.",
+  "options": {"gating": "triage_recall", "bar": 0.90, "guards": {"triage_precision": 0.75}, "decide_on": "all"},
+  "configs": [
+    {"label": "current", "baseline": true, "note": "today: bulk tier, CLI default effort, 40 items per call"},
+    {"label": "E1-judge", "model": "judge"},
+    {"label": "E1-synth", "model": "synth"},
+    {"label": "E2-bulk-low", "effort": "low"},
+    {"label": "E2-bulk-medium", "effort": "medium"},
+    {"label": "E2-bulk-high", "effort": "high"},
+    {"label": "E3-batch-20", "batch": 20},
+    {"label": "E3-batch-60", "batch": 60}
+  ]
+}

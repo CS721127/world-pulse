@@ -135,3 +135,54 @@ export interface Visit {
 export type FlagTarget =
   | { type: "topic" | "thread" | "event"; id: number; label: string }
   | { type: "missing" };
+
+export interface SourceHealth {
+  key: string;
+  name: string;
+  tier: string;
+  active: number;
+  last_ok_at: string | null;
+  last_error: string | null;
+  last_error_at: string | null;
+  fail_streak: number;
+  items_last_run: number | null;
+  latest_item: string | null;
+  items: number;
+  hours_since_ok: number | null;
+  days_since_item: number | null;
+  state: "ok" | "quiet" | "failing" | "never_run";
+}
+
+export interface Health {
+  last_success_at: string | null;
+  hours_since_success: number | null;
+  stale: boolean;
+  never_run: boolean;
+  gap_hours: number;
+  last_run: { id: number; started_at: string; ended_at: string | null } | null;
+  sources: SourceHealth[];
+}
+
+export interface RunStage {
+  counts: Record<string, number | string[] | null>;
+  error: string | null;
+  started_at: string;
+  ended_at: string | null;
+}
+
+export interface RunRow {
+  id: number;
+  model: string;
+  prompt_version: string;
+  started_at: string;
+  ended_at: string | null;
+  ok: boolean;
+  seconds: number | null;
+  stages: Record<string, RunStage>;
+  usage: { calls: number; failed_calls: number; input_tokens: number; output_tokens: number; model_seconds: number };
+}
+
+export interface Runs {
+  runs: RunRow[];
+  topic_suggestions: { name: string; domain: string | null; n: number; last: string; example: string }[];
+}

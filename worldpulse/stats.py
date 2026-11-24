@@ -7,23 +7,26 @@ import sqlite3
 def structure_counts(con: sqlite3.Connection) -> dict:
     q = lambda sql, *a: [dict(r) for r in con.execute(sql, a)]  # noqa: E731
     domains = q("SELECT d.id, d.name, COUNT(DISTINCT t.id) topics, COUNT(DISTINCT th.id) threads,"
-                " (SELECT COUNT(*) FROM events e JOIN topics t2 ON t2.id = e.topic_id WHERE t2.domain_id = d.id) events"
+                " (SELECT COUNT(*) FROM events e JOIN topics t2 ON t2.id = e.topic_id WHERE t2.domain_id = d.id AND e.retired_at IS NULL) events"
                 " FROM domains d LEFT JOIN topics t ON t.domain_id = d.id"
-                " LEFT JOIN threads th ON th.topic_id = t.id AND th.status != 'rejected'"
+                " LEFT JOIN threads th ON th.topic_id = t.id AND th.status != 'rejected' AND th.merged_into IS NULL"
                 " GROUP BY d.id ORDER BY d.position")
     topics = q("SELECT t.id, d.name domain, t.name,"
-               " (SELECT COUNT(*) FROM events e WHERE e.topic_id = t.id) events,"
-               " (SELECT COUNT(*) FROM threads th WHERE th.topic_id = t.id AND th.status != 'rejected') threads,"
-               " (SELECT COUNT(*) FROM events e WHERE e.topic_id = t.id AND NOT EXISTS"
+               " (SELECT COUNT(*) FROM events e WHERE e.topic_id = t.id AND e.retired_at IS NULL) events,"
+               " (SELECT COUNT(*) FROM threads th WHERE th.topic_id = t.id AND th.status != 'rejected'"
+               " AND th.merged_into IS NULL) threads,"
+               " (SELECT COUNT(*) FROM events e WHERE e.topic_id = t.id AND e.retired_at IS NULL AND NOT EXISTS"
                "   (SELECT 1 FROM event_threads l WHERE l.event_id = e.id AND l.invalidated_at IS NULL)) unattached"
                " FROM topics t JOIN domains d ON d.id = t.domain_id ORDER BY d.position, t.position")
-    threads = q("SELECT th.id, t.name topic, th.title, th.status, COUNT(l.id) events"
+    threads = q("SELECT th.id, t.name topic, th.title, th.status, COUNT(e.id) events"
                 " FROM threads th JOIN topics t ON t.id = th.topic_id"
                 " LEFT JOIN event_threads l ON l.thread_id = th.id AND l.invalidated_at IS NULL"
+                " LEFT JOIN events e ON e.id = l.event_id AND e.retired_at IS NULL"
+                " WHERE th.merged_into IS NULL"
                 " GROUP BY th.id ORDER BY t.domain_id, t.position, th.id")
-    total = con.execute("SELECT COUNT(*) FROM events").fetchone()[0]
+    total = con.execute("SELECT COUNT(*) FROM events WHERE retired_at IS NULL").fetchone()[0]
     unattached = sum(t["unattached"] for t in topics)
-    by_status = dict(con.execute("SELECT status, COUNT(*) FROM events GROUP BY status").fetchall())
+    by_status = dict(con.execute("SELECT status, COUNT(*) FROM events WHERE retired_at IS NULL GROUP BY status").fetchall())
     return {"domains": domains, "topics": topics, "threads": threads, "events": total,
             "unattached": unattached, "unattached_share": round(unattached / total, 3) if total else None,
             "by_status": by_status}

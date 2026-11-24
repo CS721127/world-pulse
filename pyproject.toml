@@ -3,7 +3,7 @@ name = "worldpulse"
 version = "0.1.0"
 description = "AI-maintained structured world model"
 requires-python = ">=3.11"
-dependencies = ["httpx", "feedparser", "fastapi", "uvicorn[standard]"]
+dependencies = ["httpx", "feedparser", "fastapi", "uvicorn[standard]", "numpy", "fastembed"]
 
 [project.optional-dependencies]
 dev = ["pytest"]
@@ -19,4 +19,4 @@ build-backend = "setuptools.build_meta"
 packages = ["worldpulse"]
 
 [tool.setuptools.package-data]
-worldpulse = ["*.sql"]
+worldpulse = ["*.sql", "migrations/*/*.sql"]
