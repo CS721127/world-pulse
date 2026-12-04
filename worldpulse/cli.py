@@ -652,8 +652,9 @@ def main(argv: list[str] | None = None) -> int:
     from . import llm
     try:
         return args.fn(args)
-    except llm.UsageLimit as e:
-        print(f"stopped: {e}. Answers so far are cached; run the same command again after it resets.", file=sys.stderr)
+    except llm.BackendStopped as e:
+        what = "sign in with `claude auth login`" if isinstance(e, llm.NotSignedIn) else "wait for the limit to reset"
+        print(f"stopped: {e}. Answers so far are cached; {what}, then run the same command again.", file=sys.stderr)
         return 3 or 0
 
 

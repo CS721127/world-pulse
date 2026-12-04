@@ -120,11 +120,14 @@ def run_daily(*, cfg: pipeline.Config | None = None, skip_ingest: bool = False, 
         report["state"] = threadstate.run_state(con, run_id, threadstate.Config())  # M2-6
         for stage in ("prepare", "triage", "merge", "apply", "assign", "discover", "state"):
             log.info("%s: %s", stage, json.dumps(report.get(stage)))
-    except llm.UsageLimit as e:
+    except llm.BackendStopped as e:
         # Nothing half-judged is written: the stage stops before its writes, answers so far are cached,
         # and the run stays open so the next wp daily resumes it.
         log.warning("run %d stopped: %s; it resumes on the next wp daily", run_id, e)
-        notify(f"Daily run {run_id} is partial: usage limit reached. Run wp daily again after it resets.")
+        if isinstance(e, llm.NotSignedIn):
+            notify(f"Daily run {run_id} stopped: the claude CLI is not signed in. Run `claude auth login`, then wp daily.")
+        else:
+            notify(f"Daily run {run_id} is partial: usage limit reached. Run wp daily again after it resets.")
         return 3
     except Exception as e:
         log.error("run %d failed: %s\n%s", run_id, e, traceback.format_exc())

@@ -72,12 +72,21 @@ def variant_for(effort: str | None, tag: str | None = None) -> str:
     return ";".join(parts)
 
 
-class UsageLimit(RuntimeError):
-    """The subscription's usage limit was reached. Answers already received are in the cache, so
-    the same work later repeats none of them."""
+class BackendStopped(RuntimeError):
+    """The model backend cannot answer any call: no call is worth retrying until a person acts.
+    Answers already received are in the cache, so the same work later repeats none of them."""
+
+
+class UsageLimit(BackendStopped):
+    """The subscription's usage limit was reached; it resets by itself."""
+
+
+class NotSignedIn(BackendStopped):
+    """The CLI's login has expired or is missing; the user must sign in again."""
 
 
 LIMIT_RX = re.compile(r"hit your .{0,20}limit[^\n]{0,80}", re.I)
+AUTH_RX = re.compile(r"failed to authenticate[^\n]{0,200}|not logged in[^\n]{0,120}|claude auth login[^\n]{0,80}", re.I)
 
 
 # ----------------------------------------------------------------- prompts --
@@ -284,6 +293,8 @@ def complete_many(con: sqlite3.Connection, run_id: int | None, prompt_name: str,
             hit = LIMIT_RX.search(reply.error)
             if hit:
                 limit.append(hit.group(0))
+            elif AUTH_RX.search(reply.error):
+                limit.append("not signed in: " + AUTH_RX.search(reply.error).group(0))
             return i, reply, None, [reply.error]
         try:
             obj = parse_json(reply.text)
@@ -330,7 +341,7 @@ def complete_many(con: sqlite3.Connection, run_id: int | None, prompt_name: str,
                     on_done(done, len(todo))
     m.unanswered += sum(1 for x in out if x is None)
     if limit:
-        raise UsageLimit(limit[0])
+        raise (NotSignedIn if limit[0].startswith("not signed in") else UsageLimit)(limit[0])
     return out
 
 
