@@ -47,6 +47,9 @@ wp eval-discover [--db F]          # discovery from nothing on a scratch copy, s
 wp state [--write]                 # revise thread state from newly filed events; a dry run unless --write (part of wp daily)
                                    # dry runs of assign, discover and state keep their model answers in the cache
 ops/install.sh [HH:MM]             # install the daily LaunchAgent (ask the user first)
+wp db-pull [--force] / wp db-push [--note N] / wp db-status  # shared snapshot of both databases on the
+                                   # `data` branch: pull before correcting on the Mac, push after (one writer at a time)
+ops/cloud_daily.sh                 # the daily cloud run: install, db-pull, wp daily, db-push
 wp serve                           # API + built web app on http://127.0.0.1:8420
 python -m pytest -q tests          # invariant tests
 cd web && npm run dev              # frontend dev server (proxies /api to wp serve)

@@ -402,6 +402,19 @@ def cmd_verify_state(args) -> int:
     return 0
 
 
+def cmd_db(args) -> int:
+    """Pull, push or show the shared snapshot of the databases (worldpulse/sync.py)."""
+    from . import sync
+    try:
+        out = {"db-pull": lambda: sync.pull(force=args.force), "db-push": lambda: sync.push(args.note or "", by=args.by),
+               "db-status": sync.status}[args.cmd]()
+    except sync.SyncError as e:
+        print(f"{args.cmd}: {e}", file=sys.stderr)
+        return 1
+    print(json.dumps(out, indent=1))
+    return 0
+
+
 def cmd_eval_discover(args) -> int:
     """Discovery from nothing on a scratch copy (world.db is only read); scored against the existing threads."""
     from . import evaluate_discover as ed
@@ -621,6 +634,16 @@ def main(argv: list[str] | None = None) -> int:
 
     s = sub.add_parser("verify-state", help="check every current state point against its sources (report only; model calls)")
     s.set_defaults(fn=cmd_verify_state)
+
+    s = sub.add_parser("db-pull", help="take the latest shared snapshot of the databases (data branch)")
+    s.add_argument("--force", action="store_true", help="replace local changes that were never pushed")
+    s.set_defaults(fn=cmd_db)
+    s = sub.add_parser("db-push", help="put the databases back as a new shared snapshot")
+    s.add_argument("--note")
+    s.add_argument("--by", help="who is pushing (default: this machine's name)")
+    s.set_defaults(fn=cmd_db)
+    s = sub.add_parser("db-status", help="local and shared snapshot: which is newer, whether local changed")
+    s.set_defaults(fn=cmd_db)
 
     s = sub.add_parser("eval-discover", help="discovery from nothing on a scratch copy, scored against the threads (model calls)")
     s.add_argument("--db", help="world database to read (default data/world.db)")
