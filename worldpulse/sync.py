@@ -93,6 +93,7 @@ def _remote_head() -> str | None:
 
 def _checkout() -> Path:
     WORK = _work()
+    db.DATA.mkdir(parents=True, exist_ok=True)     # a fresh checkout has no data/ yet
     url = _git("remote", "get-url", "origin")
     if not (WORK / ".git").exists():
         shutil.rmtree(WORK, ignore_errors=True)
