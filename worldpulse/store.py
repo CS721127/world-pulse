@@ -44,6 +44,8 @@ WEIGHTS = {
     "event_split": 0,
     "thread_entities_set": 0,   # a thread's subject and participants: routing metadata, not news
     "entity_revised": 0,        # an entity's aliases changed: registry metadata, not news
+    "surprise": 10,             # M3: an event marked beyond, against or unanticipated
+    "claim_resolved": 3,        # M3: an unverified claim confirmed or denied
 }
 # 'process': a subject that is not an organisation, person or product (a policy
 # process, a political or public-health situation, a research line).
@@ -51,6 +53,7 @@ ENTITY_KINDS = {"company", "product", "person", "institution", "model", "process
 CLAIM_TYPES = {"official", "reported", "rumour", "research", "opinion"}
 
 CITATION = re.compile(r"\[#(\d+)\]")
+JUDGMENT_CITATION = re.compile(r"\[[A-Za-z]+#\d+\]")   # [P#3], [T#4]...: not an event (invariant 18)
 THREAD_CITATION = re.compile(r"\[T#(\d+)\]")
 ANY_CITATION = re.compile(r"\[T?#\d+\]")
 THREAD_ENTITY_ROLES = {"subject", "participant"}
@@ -60,6 +63,18 @@ PROPOSAL_DECISIONS = {"accepted", "edited", "rejected"}
 NARRATIVE_RUN_KINDS = {"human", "backfill"}   # invariant 12: who may write a topic version
 AUDIT_KINDS = {"link", "thread", "state_point", "candidate_link", "missed_story"}
 AUDIT_VERDICTS = {"right", "wrong", "hollow", "unsure"}
+
+# M3 (invariants 14-19)
+SCORING_RUN_KINDS = {"daily", "weekly"}
+ARMS = {"memory", "no_memory"}
+CLAIM_KINDS = {"launch_or_leak", "funding_or_acquisition", "policy", "other"}
+JUDGMENT_TARGETS = {"claim": "claims", "expectation": "expectations", "prediction": "predictions"}
+OUTCOME_STATUSES = {"claim": {"open", "confirmed", "denied", "closed"},
+                    "expectation": {"open", "met", "missed", "withdrawn", "expired"},
+                    "prediction": {"open", "true", "false", "void"}}
+EVENT_DECIDED = {"confirmed", "denied", "met", "withdrawn"}   # these name the event that decided them
+SURPRISE_MARKS = {"expected", "beyond", "against", "unanticipated"}
+MAX_OPEN_EXPECTATIONS = 3
 
 # A sentence ends at . ! or ? followed by whitespace. A break after an abbreviation
 # ("U.S.", "Inc.") or before a lowercase word is not a sentence end, and citations
@@ -346,6 +361,8 @@ class Store:
         problems = []
         for i, point in enumerate(state_points, 1):
             cited = [int(x) for x in CITATION.findall(point)]
+            for other in JUDGMENT_CITATION.findall(point):
+                problems.append(f"invariant 18: state point {i} cites {other}; a point cites only events")
             if not cited:
                 problems.append(f"state point {i} cites no event: {point!r}")
             for eid in cited:
@@ -1217,6 +1234,334 @@ class Store:
                                    " VALUES (?,?,?,?,?)", (judge_model, versions, t, run_id, note))
         return new.lastrowid
 
+    # ------------------------------------------------------- M3 judgments --
+    # Invariants 14-19 (M2+ plan 6.2). Statements are fixed when written; outcomes and probabilities
+    # are new rows. A scored judgment is written only by a daily or weekly run, never about a
+    # backfill event, and never about a target that is already decided.
+
+    def _scoring_run(self, run_id: int) -> sqlite3.Row:
+        run = self._run(run_id)
+        if run["kind"] not in SCORING_RUN_KINDS:
+            raise InvariantError(f"invariant 15: a {run['kind']} run writes no scored judgment")
+        return run
+
+    def _open_series(self, series_id: int) -> sqlite3.Row:
+        row = self._one("SELECT * FROM series WHERE id = ?", series_id)
+        if row is None:
+            raise InvariantError(f"series {series_id} does not exist")
+        if row["ended_at"] is not None:
+            raise InvariantError(f"invariant 14: series {series_id} has ended")
+        return row
+
+    def _target(self, kind: str, target_id: int) -> sqlite3.Row:
+        if kind not in JUDGMENT_TARGETS:
+            raise InvariantError(f"unknown target kind {kind!r}")
+        row = self._one(f"SELECT * FROM {JUDGMENT_TARGETS[kind]} WHERE id = ?", target_id)
+        if row is None:
+            raise InvariantError(f"{kind} {target_id} does not exist")
+        return row
+
+    def target_status(self, kind: str, target_id: int) -> str:
+        """The latest outcome of a claim, expectation or prediction; 'open' when none."""
+        row = self._one("SELECT status FROM outcomes WHERE target_kind = ? AND target_id = ? ORDER BY id DESC LIMIT 1",
+                        kind, target_id)
+        return row["status"] if row else "open"
+
+    def open_expectations(self, thread_id: int) -> list[sqlite3.Row]:
+        rows = self.con.execute("SELECT * FROM expectations WHERE thread_id = ? ORDER BY id", (thread_id,)).fetchall()
+        return [r for r in rows if self.target_status("expectation", r["id"]) == "open"]
+
+    def add_claim(self, run_id: int, event_id: int, statement: str, kind: str, criteria: str, close_after: str,
+                  origins: int, *, named_date: str | None = None) -> int:
+        self._scoring_run(run_id)
+        event = self._live_event(event_id)
+        if event["is_backfill"]:
+            raise InvariantError(f"invariant 15: event {event_id} is backfill")
+        if event["status"] != "unverified":
+            raise InvariantError(f"a claim is written for an unverified event; event {event_id} is {event['status']}")
+        if kind not in CLAIM_KINDS:
+            raise InvariantError(f"unknown claim kind {kind!r}")
+        if not statement.strip() or not criteria.strip() or origins < 1:
+            raise InvariantError("a claim needs a statement, criteria and at least one origin")
+        with self.tx():
+            cur = self.con.execute(
+                "INSERT INTO claims (event_id, statement, kind, named_date, criteria, close_after, origins, run_id,"
+                " recorded_at) VALUES (?,?,?,?,?,?,?,?,?)",
+                (event_id, statement, kind, named_date, criteria, close_after, origins, run_id, now()))
+        return cur.lastrowid
+
+    def add_expectation(self, run_id: int, thread_id: int, statement: str, due: str, criteria: str, *,
+                        version_id: int | None = None) -> int:
+        self._scoring_run(run_id)
+        self._live_thread(thread_id)
+        if not statement.strip() or not due.strip() or not criteria.strip():
+            raise InvariantError("an expectation needs a statement, a due date and criteria")
+        if len(self.open_expectations(thread_id)) >= MAX_OPEN_EXPECTATIONS:
+            raise InvariantError(f"thread {thread_id} already has {MAX_OPEN_EXPECTATIONS} open expectations")
+        if version_id is None:
+            cur = self._one("SELECT id FROM thread_versions WHERE thread_id = ? AND superseded_at IS NULL", thread_id)
+            version_id = cur["id"] if cur else None
+        elif not self._one("SELECT 1 FROM thread_versions WHERE id = ? AND thread_id = ?", version_id, thread_id):
+            raise InvariantError(f"version {version_id} is not a version of thread {thread_id}")
+        with self.tx():
+            cur = self.con.execute(
+                "INSERT INTO expectations (thread_id, version_id, statement, due, criteria, run_id, recorded_at)"
+                " VALUES (?,?,?,?,?,?,?)", (thread_id, version_id, statement, due, criteria, run_id, now()))
+        return cur.lastrowid
+
+    def add_market_question(self, source: str, external_id: str, question: str, close_at: str, matched,
+                            *, url: str | None = None) -> int:
+        """Fetched by code (M3-7). Returns the id, existing or new."""
+        with self.tx():
+            self.con.execute(
+                "INSERT OR IGNORE INTO market_questions (source, external_id, question, url, close_at, matched,"
+                " recorded_at) VALUES (?,?,?,?,?,?,?)",
+                (source, external_id, question, url, close_at, json.dumps(matched), now()))
+        return self._one("SELECT id FROM market_questions WHERE source = ? AND external_id = ?",
+                         source, external_id)["id"]
+
+    def add_prediction(self, run_id: int, kind: str, statement: str, due: str, criteria: str, *,
+                       topic_id: int | None = None, market_question_id: int | None = None) -> int:
+        self._scoring_run(run_id)
+        if kind not in ("direction", "market") or (kind == "market") != (market_question_id is not None):
+            raise InvariantError("a market prediction names its market question; a direction names none")
+        if topic_id is not None:
+            self._topic(topic_id)
+        if not statement.strip() or not due.strip() or not criteria.strip():
+            raise InvariantError("a prediction needs a statement, a due date and criteria")
+        with self.tx():
+            cur = self.con.execute(
+                "INSERT INTO predictions (kind, topic_id, market_question_id, statement, due, criteria, run_id,"
+                " recorded_at) VALUES (?,?,?,?,?,?,?,?)",
+                (kind, topic_id, market_question_id, statement, due, criteria, run_id, now()))
+        return cur.lastrowid
+
+    def add_forecast(self, run_id: int, target_kind: str, target_id: int, probability: float, *, series_id: int,
+                     arm: str, rationale: str | None = None, origins_seen: int | None = None,
+                     market_price: float | None = None, blind: bool = True) -> int:
+        """A probability for an open claim, expectation or prediction (invariants 14, 15, 19).
+        The first row per target and arm is the commitment."""
+        self._scoring_run(run_id)
+        self._open_series(series_id)
+        target = self._target(target_kind, target_id)
+        if arm not in ARMS:
+            raise InvariantError(f"invariant 14: unknown arm {arm!r}")
+        if not isinstance(probability, (int, float)) or not 0.01 <= probability <= 0.99:
+            raise InvariantError(f"a probability is between 0.01 and 0.99, not {probability!r}")
+        status = self.target_status(target_kind, target_id)
+        if status != "open":
+            raise InvariantError(f"invariant 15: {target_kind} {target_id} is already {status}")
+        if target_kind == "claim" and self._event(target["event_id"])["is_backfill"]:
+            raise InvariantError(f"invariant 15: claim {target_id} is about a backfill event")
+        if market_price is not None and not (target_kind == "prediction" and target["kind"] == "market"):
+            raise InvariantError("only a market prediction records a market price")
+        with self.tx():
+            cur = self.con.execute(
+                "INSERT INTO forecasts (target_kind, target_id, probability, rationale, origins_seen, market_price,"
+                " blind, series_id, arm, run_id, recorded_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+                (target_kind, target_id, float(probability), rationale, origins_seen, market_price, int(blind),
+                 series_id, arm, run_id, now()))
+        return cur.lastrowid
+
+    def set_outcome(self, run_id: int, target_kind: str, target_id: int, status: str, reason: str, *,
+                    event_id: int | None = None, by_code: bool = False) -> int:
+        """What became of a claim, expectation or prediction. Decided targets stay decided, except
+        that a closed claim can reopen. A withdrawn expectation cites an event of its thread
+        (invariant 17); a status that an event decided names that event."""
+        run = self._run(run_id)
+        if run["kind"] not in SCORING_RUN_KINDS | {"human"}:
+            raise InvariantError(f"invariant 15: a {run['kind']} run decides no outcome")
+        target = self._target(target_kind, target_id)
+        if status not in OUTCOME_STATUSES[target_kind]:
+            raise InvariantError(f"{target_kind} status {status!r} is not one of {sorted(OUTCOME_STATUSES[target_kind])}")
+        if not reason.strip():
+            raise InvariantError("an outcome needs a reason")
+        current = self.target_status(target_kind, target_id)
+        if status == "open":
+            if not (target_kind == "claim" and current == "closed"):
+                raise InvariantError(f"only a closed claim reopens; {target_kind} {target_id} is {current}")
+        elif current != "open":
+            raise InvariantError(f"{target_kind} {target_id} is already {current}")
+        if status in EVENT_DECIDED and event_id is None:
+            raise InvariantError(f"a {target_kind} {status} names the event that decided it")
+        if event_id is not None:
+            self._live_event(event_id)
+        if target_kind == "expectation" and status in ("withdrawn", "met") and event_id is not None \
+                and event_id not in self.thread_event_ids(target["thread_id"]):
+            raise InvariantError(f"invariant 17: event {event_id} is not in thread {target['thread_id']}")
+        with self.tx():
+            cur = self.con.execute(
+                "INSERT INTO outcomes (target_kind, target_id, status, reason, event_id, by_code, run_id, recorded_at)"
+                " VALUES (?,?,?,?,?,?,?,?)",
+                (target_kind, target_id, status, reason, event_id, int(by_code), run_id, now()))
+            if target_kind == "claim" and status in ("confirmed", "denied"):
+                ev = self._event(target["event_id"])
+                self.log_change(run_id, "claim_resolved", domain_id=ev["domain_id"], topic_id=ev["topic_id"],
+                                event_id=target["event_id"],
+                                detail={"claim_id": target_id, "status": status, "by_event": event_id})
+        return cur.lastrowid
+
+    def version_at(self, thread_id: int, at: str) -> sqlite3.Row | None:
+        """The version of a thread that was current at a moment."""
+        return self._one("SELECT * FROM thread_versions WHERE thread_id = ? AND recorded_at < ?"
+                         " AND (superseded_at IS NULL OR superseded_at >= ?) ORDER BY id DESC LIMIT 1",
+                         thread_id, at, at)
+
+    def add_surprise_mark(self, run_id: int, event_id: int, thread_id: int, mark: str, reason: str, *,
+                          series_id: int, expectation_id: int | None = None, after_gap: bool = False,
+                          version_id: int | None = None) -> int:
+        """Compare a new event with the thread version current when it was first seen (invariants 8, 15)."""
+        self._scoring_run(run_id)
+        self._open_series(series_id)
+        event = self._live_event(event_id)
+        thread = self._live_thread(thread_id)
+        if event["is_backfill"]:
+            raise InvariantError(f"invariant 15: event {event_id} is backfill")
+        if event_id not in self.thread_event_ids(thread_id):
+            raise InvariantError(f"event {event_id} is not in thread {thread_id}")
+        if mark not in SURPRISE_MARKS:
+            raise InvariantError(f"unknown mark {mark!r}")
+        if not reason.strip():
+            raise InvariantError("a mark needs a reason")
+        if version_id is None:
+            v = self.version_at(thread_id, event["first_seen_at"])
+            if v is None:
+                raise InvariantError(f"invariant 8: thread {thread_id} had no version before event {event_id}"
+                                     " was first seen")
+        else:
+            v = self._one("SELECT * FROM thread_versions WHERE id = ? AND thread_id = ?", version_id, thread_id)
+            if v is None:
+                raise InvariantError(f"version {version_id} is not a version of thread {thread_id}")
+        if v["recorded_at"] >= event["first_seen_at"]:
+            raise InvariantError(f"invariant 8: version {v['id']} was written at {v['recorded_at']}, not before"
+                                 f" event {event_id} was first seen ({event['first_seen_at']})")
+        if mark in ("against", "beyond") and expectation_id is None:
+            raise InvariantError(f"a mark of {mark!r} names the expectation concerned")
+        if mark == "unanticipated" and expectation_id is not None:
+            raise InvariantError("an unanticipated event names no expectation")
+        if expectation_id is not None:
+            exp = self._target("expectation", expectation_id)
+            if exp["thread_id"] != thread_id:
+                raise InvariantError(f"expectation {expectation_id} is not of thread {thread_id}")
+            if exp["recorded_at"] >= event["first_seen_at"]:
+                raise InvariantError(f"invariant 8: expectation {expectation_id} was recorded after event"
+                                     f" {event_id} was first seen")
+        with self.tx():
+            cur = self.con.execute(
+                "INSERT INTO surprise_marks (event_id, thread_id, version_id, mark, expectation_id, reason, after_gap,"
+                " series_id, run_id, recorded_at) VALUES (?,?,?,?,?,?,?,?,?,?)",
+                (event_id, thread_id, v["id"], mark, expectation_id, reason, int(after_gap), series_id, run_id, now()))
+            if mark != "expected":
+                self.log_change(run_id, "surprise", domain_id=thread["domain_id"], topic_id=thread["topic_id"],
+                                thread_id=thread_id, event_id=event_id,
+                                detail={"mark_id": cur.lastrowid, "mark": mark, "after_gap": bool(after_gap)})
+        return cur.lastrowid
+
+    def set_mark_outcome(self, run_id: int, mark_id: int, version_id: int | None) -> None:
+        """Whether a mark forced a new thread version: filled in by code after the deep path."""
+        self._run(run_id)
+        mark = self._one("SELECT * FROM surprise_marks WHERE id = ?", mark_id)
+        if mark is None:
+            raise InvariantError(f"mark {mark_id} does not exist")
+        if version_id is not None and not self._one(
+                "SELECT 1 FROM thread_versions WHERE id = ? AND thread_id = ? AND id > ?",
+                version_id, mark["thread_id"], mark["version_id"]):
+            raise InvariantError(f"version {version_id} is not a later version of thread {mark['thread_id']}")
+        with self.tx():
+            self.con.execute("INSERT INTO mark_outcomes (mark_id, forced_change, version_id, run_id, recorded_at)"
+                             " VALUES (?,?,?,?,?)", (mark_id, int(version_id is not None), version_id, run_id, now()))
+
+    def _check_cases(self, cases) -> list[tuple]:
+        rows = []
+        for c in cases:
+            thread_id, event_id, verdict = c.get("thread_id"), c.get("event_id"), c.get("verdict")
+            if verdict not in ("supports", "contradicts"):
+                raise InvariantError(f"a case supports or contradicts a pattern, not {verdict!r}")
+            if thread_id is None and event_id is None:
+                raise InvariantError("a pattern case names a thread or an event")
+            if thread_id is not None:
+                self._thread(thread_id)
+            if event_id is not None:
+                self._event(event_id)
+            rows.append((thread_id, event_id, verdict, c.get("note")))
+        return rows
+
+    def add_pattern(self, run_id: int, statement: str, scope: dict, cases: list[dict]) -> int:
+        """A regularity in the AI's words, with the cases that support it (at least one)."""
+        self._scoring_run(run_id)
+        if not statement.strip():
+            raise InvariantError("a pattern needs a statement")
+        rows = self._check_cases(cases)
+        if not any(r[2] == "supports" for r in rows):
+            raise InvariantError("a new pattern cites at least one supporting case")
+        ts = now()
+        with self.tx():
+            pid = self.con.execute("INSERT INTO patterns (recorded_at, run_id) VALUES (?,?)", (ts, run_id)).lastrowid
+            self.con.execute("INSERT INTO pattern_versions (pattern_id, statement, scope, status, run_id, recorded_at)"
+                             " VALUES (?,?,?,?,?,?)", (pid, statement, json.dumps(scope), "active", run_id, ts))
+            self.con.executemany("INSERT INTO pattern_evidence (pattern_id, thread_id, event_id, verdict, note, run_id,"
+                                 " recorded_at) VALUES (?,?,?,?,?,?,?)",
+                                 [(pid, *r, run_id, ts) for r in rows])
+        return pid
+
+    def revise_pattern(self, run_id: int, pattern_id: int, *, statement: str | None = None, scope: dict | None = None,
+                       status: str | None = None, reason: str) -> int:
+        self._run(run_id)
+        cur = self._one("SELECT * FROM pattern_versions WHERE pattern_id = ? AND superseded_at IS NULL", pattern_id)
+        if cur is None:
+            raise InvariantError(f"pattern {pattern_id} does not exist")
+        status = status or cur["status"]
+        if status not in ("active", "retired"):
+            raise InvariantError(f"unknown pattern status {status!r}")
+        ts = now()
+        with self.tx():
+            self.con.execute("UPDATE pattern_versions SET superseded_at = ? WHERE id = ?", (ts, cur["id"]))
+            new = self.con.execute(
+                "INSERT INTO pattern_versions (pattern_id, statement, scope, status, reason, run_id, recorded_at)"
+                " VALUES (?,?,?,?,?,?,?)",
+                (pattern_id, statement or cur["statement"], json.dumps(scope) if scope is not None else cur["scope"],
+                 status, reason, run_id, ts))
+        return new.lastrowid
+
+    def add_pattern_evidence(self, run_id: int, pattern_id: int, cases: list[dict]) -> None:
+        self._scoring_run(run_id)
+        if not self._one("SELECT 1 FROM patterns WHERE id = ?", pattern_id):
+            raise InvariantError(f"pattern {pattern_id} does not exist")
+        rows = self._check_cases(cases)
+        ts = now()
+        with self.tx():
+            self.con.executemany("INSERT INTO pattern_evidence (pattern_id, thread_id, event_id, verdict, note, run_id,"
+                                 " recorded_at) VALUES (?,?,?,?,?,?,?)", [(pattern_id, *r, run_id, ts) for r in rows])
+
+    def add_pattern_use(self, run_id: int, pattern_id: int, forecast_id: int, pattern_said: str, history_said: str,
+                        chose: str) -> int:
+        """Invariant 19: only the memory arm sees patterns, so only its forecasts record a use."""
+        self._scoring_run(run_id)
+        f = self._one("SELECT arm FROM forecasts WHERE id = ?", forecast_id)
+        if f is None:
+            raise InvariantError(f"forecast {forecast_id} does not exist")
+        if f["arm"] != "memory":
+            raise InvariantError("invariant 19: a no_memory forecast saw no pattern")
+        if not self._one("SELECT 1 FROM pattern_versions WHERE pattern_id = ? AND superseded_at IS NULL"
+                         " AND status = 'active'", pattern_id):
+            raise InvariantError(f"pattern {pattern_id} is not active")
+        if chose not in ("pattern", "history"):
+            raise InvariantError(f"chose is 'pattern' or 'history', not {chose!r}")
+        with self.tx():
+            cur = self.con.execute(
+                "INSERT INTO pattern_uses (pattern_id, forecast_id, pattern_said, history_said, chose, run_id,"
+                " recorded_at) VALUES (?,?,?,?,?,?,?)",
+                (pattern_id, forecast_id, pattern_said, history_said, chose, run_id, now()))
+        return cur.lastrowid
+
+    def add_record_digest(self, run_id: int, series_id: int, text: str, figures: dict) -> int:
+        self._scoring_run(run_id)
+        self._open_series(series_id)
+        with self.tx():
+            cur = self.con.execute("INSERT INTO record_digests (series_id, text, figures, run_id, recorded_at)"
+                                   " VALUES (?,?,?,?,?)", (series_id, text, json.dumps(figures), run_id, now()))
+        return cur.lastrowid
+
     def stage_start(self, run_id: int, stage: str) -> None:
         with self.tx():
             self.con.execute("INSERT OR REPLACE INTO run_stages (run_id, stage, started_at) VALUES (?,?,?)",
@@ -1270,6 +1615,8 @@ def check(con: sqlite3.Connection) -> list[str]:
         pool = links if r["superseded_at"] is None and r["thread_id"] not in merged_threads else all_links
         for i, point in enumerate(json.loads(r["state_points"]), 1):
             cited = [int(x) for x in CITATION.findall(point)]
+            for other in JUDGMENT_CITATION.findall(point):
+                v.append(f"[18] thread {r['thread_id']} version {r['id']} point {i} cites {other}, not an event")
             if not cited:
                 v.append(f"[5] thread {r['thread_id']} version {r['id']} point {i} cites no event")
             for eid in cited:
@@ -1449,6 +1796,44 @@ def check(con: sqlite3.Connection) -> list[str]:
                 v.append(f"[state] review {r['id']} names a version not written for its thread by its run")
             if r["decision"] == "no_change" and r["version_id"] is not None:
                 v.append(f"[state] 'no_change' review {r['id']} names a version")
+
+    # M3 judgments (invariants 8, 14, 15, 17, 18, 19), once migration 010 is applied.
+    if q("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'forecasts'"):
+        for r in q("SELECT c.id FROM claims c JOIN events e ON e.id = c.event_id WHERE e.is_backfill = 1"):
+            v.append(f"[15] claim {r['id']} is about a backfill event")
+        for r in q("SELECT m.id FROM surprise_marks m JOIN events e ON e.id = m.event_id WHERE e.is_backfill = 1"):
+            v.append(f"[15] surprise mark {r['id']} is about a backfill event")
+        for r in q("SELECT r.id FROM runs r WHERE r.kind NOT IN ('daily', 'weekly') AND (EXISTS"
+                   " (SELECT 1 FROM forecasts f WHERE f.run_id = r.id) OR EXISTS"
+                   " (SELECT 1 FROM surprise_marks m WHERE m.run_id = r.id))"):
+            v.append(f"[15] run {r['id']} is not a daily or weekly run but wrote scored judgments")
+        # A probability given after its target was decided (and before any reopening) scores nothing.
+        hist: dict[tuple, list] = {}
+        for r in q("SELECT target_kind, target_id, status, recorded_at, id FROM outcomes ORDER BY id"):
+            hist.setdefault((r["target_kind"], r["target_id"]), []).append(r)
+        for r in q("SELECT id, target_kind, target_id, recorded_at FROM forecasts"):
+            before = [o for o in hist.get((r["target_kind"], r["target_id"]), []) if o["recorded_at"] < r["recorded_at"]]
+            if before and before[-1]["status"] != "open":
+                v.append(f"[15] forecast {r['id']} was given after {r['target_kind']} {r['target_id']}"
+                         f" was {before[-1]['status']}")
+        for r in q("SELECT m.id, m.event_id, v.recorded_at vat, e.first_seen_at fs FROM surprise_marks m"
+                   " JOIN thread_versions v ON v.id = m.version_id JOIN events e ON e.id = m.event_id"
+                   " WHERE v.recorded_at >= e.first_seen_at OR v.thread_id != m.thread_id"):
+            v.append(f"[8] surprise mark {r['id']} compares event {r['event_id']} with a version not written"
+                     " before it was first seen, or of another thread")
+        for r in q("SELECT m.id FROM surprise_marks m JOIN expectations x ON x.id = m.expectation_id"
+                   " WHERE x.thread_id != m.thread_id"):
+            v.append(f"[mark] surprise mark {r['id']} names an expectation of another thread")
+        for r in q("SELECT o.id, o.target_id, o.event_id, x.thread_id FROM outcomes o"
+                   " JOIN expectations x ON x.id = o.target_id WHERE o.target_kind = 'expectation'"
+                   " AND o.status = 'withdrawn'"):
+            if r["event_id"] is None or r["event_id"] not in all_links.get(r["thread_id"], set()):
+                v.append(f"[17] expectation {r['target_id']} was withdrawn without citing an event of its thread")
+        for r in q("SELECT u.id FROM pattern_uses u JOIN forecasts f ON f.id = u.forecast_id WHERE f.arm != 'memory'"):
+            v.append(f"[19] pattern use {r['id']} belongs to a no_memory forecast")
+        for table in ("claims", "expectations", "predictions", "forecasts", "outcomes", "surprise_marks"):
+            if len(q("SELECT name FROM sqlite_master WHERE type = 'trigger' AND tbl_name = ?", table)) < 2:
+                v.append(f"[14] {table} has lost its append-only triggers")
 
     # Every model-written row points at a run that records model and prompt version.
     for r in q("SELECT id FROM runs WHERE model = '' OR prompt_version = ''"):
