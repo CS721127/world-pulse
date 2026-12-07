@@ -50,6 +50,7 @@ ops/install.sh [HH:MM]             # install the daily LaunchAgent (ask the user
 wp db-pull [--force] / wp db-push [--note N] / wp db-status  # shared snapshot of both databases on the
                                    # `data` branch: pull before correcting on the Mac, push after (one writer at a time)
 ops/cloud_daily.sh                 # the daily cloud run: install, db-pull, wp daily, db-push
+WP_RUN_TOKEN_BUDGET=N wp daily      # token budget of one run (default in daily.py; 0 for none); spent → partial, resumes
 wp serve                           # API + built web app on http://127.0.0.1:8420
 python -m pytest -q tests          # invariant tests
 cd web && npm run dev              # frontend dev server (proxies /api to wp serve)

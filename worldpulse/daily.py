@@ -31,6 +31,10 @@ from .store import Store
 LOGS = db.DATA / "logs"
 LOCK = db.DATA / "daily.lock"
 GAP_HOURS = 36
+# Token budget of one wp daily invocation (plan 5.5): input plus output tokens of real model calls.
+# Measured 2026-12-06: 540k (run 48, catching up) and 708k (run 49, 478 items); a quiet day is ~115k.
+# The limit is about twice the heaviest run; WP_RUN_TOKEN_BUDGET overrides it (0 for none).
+RUN_TOKEN_BUDGET = 1_500_000
 log = logging.getLogger("worldpulse")
 
 
@@ -85,7 +89,8 @@ def run_daily(*, cfg: pipeline.Config | None = None, skip_ingest: bool = False, 
         return _dry_run(con, cfg)
     store = Store(con)
 
-    gap = hours_since(last_success(con))
+    last = last_success(con)
+    gap = hours_since(last)
     if gap is not None and gap > GAP_HOURS:
         notify(f"Last successful daily run was {gap:.0f} hours ago. Catching up now.")
 
@@ -98,6 +103,14 @@ def run_daily(*, cfg: pipeline.Config | None = None, skip_ingest: bool = False, 
         run_id = store.start_run("daily", f"{llm.model_for('bulk')}+{llm.model_for('judge')}+{llm.model_for('synth')}",
                                  pipeline.PROMPT_VERSIONS, note=json.dumps({"log": f"daily-{stamp}.log"}))
         log.info("started run %d", run_id)
+    if gap is not None and gap > GAP_HOURS:
+        store.add_collection_gap(run_id, last, db.now(), gap)   # plan 8.3; once per run
+    version = llm.cli_version()
+    store.set_run_cli_version(run_id, version)
+    budget = db.env("WP_RUN_TOKEN_BUDGET")
+    budget = RUN_TOKEN_BUDGET if budget is None else int(budget)
+    llm.set_budget(budget or None)
+    log.info("claude CLI %s; token budget %s", version, budget or "none")
     t0 = time.monotonic()
     report: dict = {"run_id": run_id, "log": f"daily-{stamp}.log"}
     failed_sources: list[str] = []
@@ -124,10 +137,15 @@ def run_daily(*, cfg: pipeline.Config | None = None, skip_ingest: bool = False, 
         # Nothing half-judged is written: the stage stops before its writes, answers so far are cached,
         # and the run stays open so the next wp daily resumes it.
         log.warning("run %d stopped: %s; it resumes on the next wp daily", run_id, e)
+        stops = store.note_run_stop(run_id, f"{type(e).__name__}: {e}")
         if isinstance(e, llm.NotSignedIn):
             notify(f"Daily run {run_id} stopped: the claude CLI is not signed in. Run `claude auth login`, then wp daily.")
+        elif isinstance(e, llm.BudgetReached):
+            notify(f"Daily run {run_id} is partial: its token budget ({budget:,}) is spent. The rest carries over.")
         else:
             notify(f"Daily run {run_id} is partial: usage limit reached. Run wp daily again after it resets.")
+        if stops >= 2:   # plan 8.5 M3-1: two stopped runs in a row
+            notify(f"Daily run {run_id} has now stopped {stops} times in a row ({type(e).__name__}).")
         return 3
     except Exception as e:
         log.error("run %d failed: %s\n%s", run_id, e, traceback.format_exc())
@@ -184,7 +202,8 @@ def _dry_run(con, cfg: pipeline.Config) -> int:
               f" {r['thread'][:40]}: {r['reason']}")
     # copy new llm_calls back into the real cache only: calls are facts about the model, not the world
     rows = scon.execute("SELECT tier, model, prompt_name, prompt_version, input_hash, output, input_tokens,"
-                        " output_tokens, cost_usd, duration_ms, ok, error, variant FROM llm_calls WHERE run_id = ?",
+                        " output_tokens, cost_usd, duration_ms, ok, error, variant, served_model FROM llm_calls"
+                        " WHERE run_id = ?",
                         (run_id,)).fetchall()
     real = Store(con)
     for r in rows:

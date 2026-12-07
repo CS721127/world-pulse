@@ -1159,15 +1159,63 @@ class Store:
     def log_llm_call(self, *, run_id: int | None, tier: str, model: str, prompt_name: str, prompt_version: str,
                      input_hash: str, output: str | None, ok: bool, input_tokens: int | None = None,
                      output_tokens: int | None = None, cost_usd: float | None = None,
-                     duration_ms: int | None = None, error: str | None = None, variant: str = "") -> int:
+                     duration_ms: int | None = None, error: str | None = None, variant: str = "",
+                     served_model: str | None = None) -> int:
         with self.tx():
             cur = self.con.execute(
                 "INSERT INTO llm_calls (run_id, tier, model, prompt_name, prompt_version, input_hash, output,"
-                " input_tokens, output_tokens, cost_usd, duration_ms, ok, error, created_at, variant)"
-                " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                " input_tokens, output_tokens, cost_usd, duration_ms, ok, error, created_at, variant, served_model)"
+                " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                 (run_id, tier, model, prompt_name, prompt_version, input_hash, output, input_tokens, output_tokens,
-                 cost_usd, duration_ms, int(ok), error, now(), variant or ""))
+                 cost_usd, duration_ms, int(ok), error, now(), variant or "", served_model))
         return cur.lastrowid
+
+    # ------------------------------------------------- M3-1: runs, series --
+    def set_run_cli_version(self, run_id: int, version: str | None) -> None:
+        self._run(run_id)
+        with self.tx():
+            self.con.execute("UPDATE runs SET cli_version = ? WHERE id = ?", (version, run_id))
+
+    def note_run_stop(self, run_id: int, reason: str) -> int:
+        """Record that an invocation of an open run stopped early (usage limit, budget, sign-in).
+        Returns how many times this run has stopped: each stop is one invocation in a row."""
+        run = self._run(run_id)
+        if run["ended_at"] is not None:
+            raise ValueError(f"run {run_id} has ended")
+        try:
+            note = json.loads(run["note"] or "{}")
+        except json.JSONDecodeError:
+            note = {"text": run["note"]}
+        if not isinstance(note, dict):
+            note = {"text": note}
+        note.setdefault("stops", []).append({"at": now(), "reason": reason[:300]})
+        with self.tx():
+            self.con.execute("UPDATE runs SET note = ? WHERE id = ?", (json.dumps(note), run_id))
+        return len(note["stops"])
+
+    def add_collection_gap(self, run_id: int, from_at: str, to_at: str, hours: float) -> int:
+        """More than GAP_HOURS between successful daily runs, closed by run_id (plan 8.3). Once per run."""
+        self._run(run_id)
+        with self.tx():
+            cur = self.con.execute("INSERT OR IGNORE INTO collection_gaps (from_at, to_at, hours, run_id)"
+                                   " VALUES (?,?,?,?)", (from_at, to_at, round(hours, 1), run_id))
+        return cur.lastrowid
+
+    def ensure_series(self, run_id: int | None, judge_model: str, prompt_versions: dict[str, str],
+                      note: str | None = None) -> int:
+        """The open series if it has this judge model and these scored prompt versions; otherwise
+        close it and open a new one (plan 8.3). Returns the series id."""
+        versions = json.dumps(dict(sorted(prompt_versions.items())), sort_keys=True)
+        with self.tx():
+            cur = self.con.execute("SELECT id, judge_model, prompt_versions FROM series WHERE ended_at IS NULL").fetchone()
+            if cur and cur["judge_model"] == judge_model and cur["prompt_versions"] == versions:
+                return cur["id"]
+            t = now()
+            if cur:
+                self.con.execute("UPDATE series SET ended_at = ? WHERE id = ?", (t, cur["id"]))
+            new = self.con.execute("INSERT INTO series (judge_model, prompt_versions, started_at, started_run_id, note)"
+                                   " VALUES (?,?,?,?,?)", (judge_model, versions, t, run_id, note))
+        return new.lastrowid
 
     def stage_start(self, run_id: int, stage: str) -> None:
         with self.tx():

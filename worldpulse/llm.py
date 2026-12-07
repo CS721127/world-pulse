@@ -36,6 +36,7 @@ import re
 import shutil
 import sqlite3
 import subprocess
+import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
@@ -83,6 +84,44 @@ class UsageLimit(BackendStopped):
 
 class NotSignedIn(BackendStopped):
     """The CLI's login has expired or is missing; the user must sign in again."""
+
+
+class BudgetReached(BackendStopped):
+    """This invocation's token budget is spent (plan 5.5): no new call starts; the rest carries over."""
+
+
+# Prompts whose judgments are scored (plan 8.3). A call to one of them must be answered by the
+# model requested: an alias or a fallback would silently start a different series.
+SCORED_PROMPTS = frozenset({"claims", "compare", "deep", "forecast", "resolve"})
+
+# The token budget of this process (plan 5.5): input plus output tokens of real calls made since
+# set_budget. None means no limit. wp daily sets it; tools and benchmarks run without one.
+_budget = {"limit": None, "used": 0}
+_budget_lock = threading.Lock()
+
+
+def set_budget(tokens: int | None) -> None:
+    with _budget_lock:
+        _budget["limit"], _budget["used"] = tokens, 0
+
+
+def budget_left() -> int | None:
+    return None if _budget["limit"] is None else _budget["limit"] - _budget["used"]
+
+
+def served_matches(requested: str, served: str | None) -> bool:
+    """Whether the model the CLI reports is the one requested (a dated snapshot of it counts)."""
+    if not served:
+        return False
+    return all(m == requested or m.startswith(requested + "-") for m in served.split(","))
+
+
+def cli_version() -> str | None:
+    try:
+        p = subprocess.run([_claude_bin(), "--version"], capture_output=True, text=True, timeout=60)
+    except (OSError, subprocess.TimeoutExpired, FileNotFoundError):
+        return None
+    return (p.stdout or p.stderr).strip()[:100] or None
 
 
 LIMIT_RX = re.compile(r"hit your .{0,20}limit[^\n]{0,80}", re.I)
@@ -171,7 +210,7 @@ def claude_code(model: str, prompt: str, effort: str | None = None) -> Reply:
     err = None
     if d.get("is_error") or p.returncode != 0:
         err = f"exit {p.returncode}: {str(d.get('result') or d.get('subtype'))[:400]}"
-    return Reply(d.get("result"), ",".join(used) or model, tokens_in or None, u.get("output_tokens"),
+    return Reply(d.get("result"), ",".join(used) or None, tokens_in or None, u.get("output_tokens"),
                  d.get("total_cost_usd"), ms, err)
 
 
@@ -301,7 +340,14 @@ def complete_many(con: sqlite3.Connection, run_id: int | None, prompt_name: str,
     def attempt(i: int, extra: str = "") -> tuple[int, Reply | None, object, list[str]]:
         if limit:
             return i, None, None, ["not asked: usage limit"]
+        with _budget_lock:      # calls run in threads: count before the next one starts
+            left = budget_left()
+            if left is not None and left <= 0:
+                limit.append(f"token budget of {_budget['limit']} reached")
+                return i, None, None, ["not asked: token budget"]
         reply = BACKEND(model, rendered[i] + extra, **backend_kw)
+        with _budget_lock:
+            _budget["used"] += (reply.input_tokens or 0) + (reply.output_tokens or 0)
         if reply.error:
             hit = LIMIT_RX.search(reply.error)
             if hit:
@@ -309,6 +355,8 @@ def complete_many(con: sqlite3.Connection, run_id: int | None, prompt_name: str,
             elif AUTH_RX.search(reply.error):
                 limit.append("not signed in: " + AUTH_RX.search(reply.error).group(0))
             return i, reply, None, [reply.error]
+        if p.name in SCORED_PROMPTS and not served_matches(model, reply.model):
+            return i, reply, None, [f"answered by {reply.model or 'an unreported model'}, not the pinned {model}"]
         try:
             obj = parse_json(reply.text)
         except (ValueError, json.JSONDecodeError) as e:
@@ -323,7 +371,7 @@ def complete_many(con: sqlite3.Connection, run_id: int | None, prompt_name: str,
             input_hash=hashes[i], output=json.dumps(obj, ensure_ascii=False) if obj is not None else reply.text,
             ok=not problems, input_tokens=reply.input_tokens, output_tokens=reply.output_tokens,
             cost_usd=reply.cost_usd, duration_ms=reply.duration_ms,
-            error="; ".join(problems)[:1000] if problems else None)
+            error="; ".join(problems)[:1000] if problems else None, served_model=reply.model)
         m.calls += 1
         m.failed += bool(problems)
         m.input_tokens += reply.input_tokens or 0
@@ -354,7 +402,9 @@ def complete_many(con: sqlite3.Connection, run_id: int | None, prompt_name: str,
                     on_done(done, len(todo))
     m.unanswered += sum(1 for x in out if x is None)
     if limit:
-        raise (NotSignedIn if limit[0].startswith("not signed in") else UsageLimit)(limit[0])
+        kind = (NotSignedIn if limit[0].startswith("not signed in")
+                else BudgetReached if limit[0].startswith("token budget") else UsageLimit)
+        raise kind(limit[0])
     return out
 
 
