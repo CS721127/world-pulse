@@ -189,12 +189,25 @@ def parse_json(text: str | None):
     try:
         return json.loads(t)
     except json.JSONDecodeError:
-        starts = [i for i in (t.find("{"), t.find("[")) if i >= 0]
+        pass
+    # Prose around the JSON, or several JSON values: a model that notices a mistake writes
+    # "Corrected:" and a second object, so the last complete top-level value is the answer.
+    dec, found, i = json.JSONDecoder(), [], 0
+    while True:
+        starts = [j for j in (t.find("{", i), t.find("[", i)) if j >= 0]
         if not starts:
-            raise
-        s = min(starts)
-        e = max(t.rfind("}"), t.rfind("]"))
-        return json.loads(t[s:e + 1])
+            break
+        j = min(starts)
+        try:
+            value, end = dec.raw_decode(t, j)
+        except json.JSONDecodeError:
+            i = j + 1
+            continue
+        found.append(value)
+        i = end
+    if not found:
+        raise json.JSONDecodeError("no JSON value in the reply", t, 0)
+    return found[-1]
 
 
 def input_hash(text: str) -> str:

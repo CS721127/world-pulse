@@ -32,7 +32,7 @@ log = logging.getLogger("worldpulse.pipeline")
 TIER_RANK = {"official": 0, "filing": 1, "journal": 2, "media": 3, "aggregator": 4, "community": 5}
 FIRST_PARTY = {"official", "filing", "journal"}
 RELAY_TIERS = {"aggregator", "community"}
-PROMPT_VERSIONS = "triage-v6+merge-v4+consolidate-v1+assign-v2+discover-v2+gate-v1+state-v4+verify-v2+code-r4"
+PROMPT_VERSIONS = "triage-v6+merge-v4+consolidate-v1+assign-v2+discover-v2+gate-v1+state-v4+verify-v2+code-r5"
 
 # Per-prompt settings a run may override (wp bench). Each maps to the complete_many argument of
 # the same name. With none given, a stage calls the model exactly as it always has.

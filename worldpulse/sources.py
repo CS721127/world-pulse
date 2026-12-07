@@ -61,7 +61,7 @@ SOURCES: list[dict] = [
     _src("import_ai", "Import AI", "media", TECH, "rss", "https://importai.substack.com/feed"),
     *[
         _src(f"gh_{short}", f"GitHub releases: {repo}", "official", TECH, "rss",
-             f"https://github.com/{repo}/releases.atom")
+             f"https://github.com/{repo}/releases.atom", repo=repo, alt=["api:gh_releases"])
         for short, repo in GITHUB_REPOS.items()
     ],
     _src("hn", "Hacker News", "community", TECH, "api:hn",
@@ -80,8 +80,12 @@ SOURCES: list[dict] = [
     _src("tc_venture", "TechCrunch Venture", "media", FIN, "rss",
          "https://techcrunch.com/category/venture/feed/", paged=10),
     _src("crunchbase", "Crunchbase News", "media", FIN, "rss", "https://news.crunchbase.com/feed/", paged=6),
-    _src("cnbc_tech", "CNBC Technology", "media", FIN, "rss",
-         "https://www.cnbc.com/id/19854910/device/rss/rss.html", reference=True),
+    # CNBC refuses Claude Code cloud addresses ("Access Denied" from its CDN, both feed URLs; 2026-12-06):
+    # kept for its history, no longer fetched. WSJ Technology takes its place as a reference outlet.
+    {**_src("cnbc_tech", "CNBC Technology", "media", FIN, "rss",
+            "https://www.cnbc.com/id/19854910/device/rss/rss.html", reference=True), "active": False},
+    _src("wsj_tech", "WSJ Technology", "media", FIN, "rss",
+         "https://feeds.content.dowjones.io/public/rss/RSSWSJD", reference=True),
     _src("nvidia_news", "NVIDIA Newsroom", "official", FIN, "rss", "https://nvidianews.nvidia.com/releases.xml"),
     _src("sec_s1", "SEC EDGAR S-1 / F-1 filings", "filing", FIN, "api:sec_filings",
          "https://www.sec.gov/cgi-bin/browse-edgar", forms=["S-1", "F-1"]),

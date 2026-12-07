@@ -18,6 +18,7 @@ from datetime import datetime, timedelta, timezone
 
 import feedparser
 import httpx
+import logging
 
 from .db import env
 
@@ -29,6 +30,7 @@ SUMMARY_CAP = 600
 CONTENT_CAP = 4000
 
 _client: httpx.Client | None = None
+log = logging.getLogger(__name__)
 
 
 def client() -> httpx.Client:
@@ -140,7 +142,27 @@ def _entry_to_item(e) -> dict | None:
 
 def rss(src: dict, since: datetime) -> list[dict]:
     """Generic RSS/Atom fetcher. With options.paged=N it follows ?paged=2..N
-    until entries predate `since` (WordPress-style feeds)."""
+    until entries predate `since` (WordPress-style feeds). When the feed answers 403
+    (some sites refuse cloud addresses), options.alt is tried in order: another feed URL
+    for the same items, or "api:<name>" for a fetcher in API."""
+    try:
+        return _rss(src, since)
+    except httpx.HTTPStatusError as e:
+        alts = src["options"].get("alt") or []
+        if e.response is None or e.response.status_code != 403 or not alts:
+            raise
+        first = e
+    for alt in alts:
+        try:
+            if alt.startswith("api:"):
+                return API[alt[4:]](src, since)
+            return _rss({**src, "url": alt}, since)
+        except httpx.HTTPStatusError as e:
+            log.warning("source %s: alternative %s failed too: %s", src["key"], alt, e)
+    raise first
+
+
+def _rss(src: dict, since: datetime) -> list[dict]:
     max_pages = src["options"].get("paged", 1)
     out: dict[str, dict] = {}
     for page in range(1, max_pages + 1):
@@ -183,6 +205,35 @@ def _days(since: datetime, until: datetime | None = None):
     while day <= end:
         yield day
         day += timedelta(days=1)
+
+
+def gh_releases(src: dict, since: datetime) -> list[dict]:
+    """A repository's releases, the same items with the same URLs as its releases.atom feed (used
+    when the feed answers 403). From the GitHub API, else from ungh.cc, a public read-only mirror of
+    it: a Claude Code cloud session may reach GitHub only for its own repository."""
+    repo = src["options"]["repo"]
+    r = get(f"https://api.github.com/repos/{repo}/releases", params={"per_page": 30},
+            headers={"Accept": "application/vnd.github+json"})
+    if r.status_code == 403:
+        r = get(f"https://ungh.cc/repos/{repo}/releases")
+        r.raise_for_status()
+        rows = [{"html_url": f"https://github.com/{repo}/releases/tag/{d['tag']}", "name": d.get("name"),
+                 "tag_name": d.get("tag"), "body": d.get("markdown"), "draft": d.get("draft"),
+                 "published_at": d.get("publishedAt") or d.get("createdAt"), "author": {"login": d.get("author")}}
+                for d in r.json().get("releases", []) if d.get("tag")]
+    else:
+        r.raise_for_status()
+        rows = r.json()
+    out = []
+    for d in rows:
+        if d.get("draft") or not d.get("html_url"):
+            continue
+        ts = parse_iso(d.get("published_at") or d.get("created_at"))
+        if ts is not None and ts < since:
+            continue
+        out.append(item(d["html_url"], d.get("name") or d.get("tag_name") or "(untitled)", summary=d.get("body"),
+                        author=(d.get("author") or {}).get("login"), published=ts))
+    return out
 
 
 def hf_papers(src: dict, since: datetime) -> list[dict]:
@@ -377,7 +428,7 @@ def sec_filings(src: dict, since: datetime) -> list[dict]:
 
 
 API = {
-    "hf_papers": hf_papers, "hn": hn, "medrxiv": medrxiv, "pubmed": pubmed,
+    "hf_papers": hf_papers, "gh_releases": gh_releases, "hn": hn, "medrxiv": medrxiv, "pubmed": pubmed,
     "fedreg": fedreg, "sec_filings": sec_filings,
 }
 
