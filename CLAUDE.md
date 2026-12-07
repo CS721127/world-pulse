@@ -44,6 +44,8 @@ wp eval-assign [--rescore F]       # replay assign on the date split and score i
 wp discover [--write]              # new threads among events no thread holds; a dry run unless --write (part of wp daily):
                                    # proposed by one model, judged by another (prompts/gate.md), points checked
 wp eval-discover [--db F]          # discovery from nothing on a scratch copy, scored against the threads (model calls)
+wp claims [--write] [--all|--days N|--events IDS]  # M3-3: a claim and a probability per new unverified event;
+                                   # a dry run unless --write (writes take events first seen in the last 3 days); not in wp daily yet
 wp state [--write]                 # revise thread state from newly filed events; a dry run unless --write (part of wp daily)
                                    # dry runs of assign, discover and state keep their model answers in the cache
 ops/install.sh [HH:MM]             # install the daily LaunchAgent (ask the user first)

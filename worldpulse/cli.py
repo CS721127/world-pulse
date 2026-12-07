@@ -287,6 +287,27 @@ def cmd_state(args) -> int:
     return 0
 
 
+def cmd_claims(args) -> int:
+    """Claims and first probabilities for new unverified events (M3-3). A dry run unless --write."""
+    from . import credibility, llm
+    from .store import Store
+    con = db.world()
+    cfg = credibility.Config()
+    ids = [int(x) for x in args.events.split(",")] if args.events else None
+    if not args.write:
+        recs = credibility.run(con, None, cfg, dry_run=True, max_age_days=None if args.all else args.days,
+                               event_ids=ids)
+        print(f"{len(recs)} event(s); nothing written")
+        return 0
+    store = Store(con)
+    c, f = llm.load_prompt(credibility.CLAIMS), llm.load_prompt(credibility.FORECAST)
+    run_id = store.start_run("daily", llm.model_for(c.tier), f"{c.version}+{f.version}", note="wp claims --write")
+    report = credibility.run_claims(con, run_id, cfg)
+    store.end_run(run_id, note=json.dumps({"claims": report}))
+    print(json.dumps(report, indent=1))
+    return 0
+
+
 def cmd_correct(args) -> int:
     """Apply one correction under a human run; it is recorded (or resolved) in user.db.corrections."""
     from . import corrections as cx
@@ -580,6 +601,14 @@ def main(argv: list[str] | None = None) -> int:
     s = sub.add_parser("state", help="revise thread state from newly filed events; a dry run unless --write")
     s.add_argument("--write", action="store_true")
     s.set_defaults(fn=cmd_state)
+
+    s = sub.add_parser("claims", help="claims and first probabilities for new unverified events (M3-3);"
+                                      " a dry run unless --write; not part of wp daily yet")
+    s.add_argument("--write", action="store_true", help="store them (events first seen in the last 3 days only)")
+    s.add_argument("--days", type=float, default=3, help="dry run: events first seen within this many days")
+    s.add_argument("--all", action="store_true", help="dry run: every unverified live event with no claim")
+    s.add_argument("--events", help="dry run: only these event ids, comma-separated")
+    s.set_defaults(fn=cmd_claims)
 
     s = sub.add_parser("correct", help="apply a correction to the structure under a human run (M2-7)")
     cs = s.add_subparsers(dest="action", required=True)
