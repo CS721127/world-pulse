@@ -92,7 +92,7 @@ class BudgetReached(BackendStopped):
 
 # Prompts whose judgments are scored (plan 8.3). A call to one of them must be answered by the
 # model requested: an alias or a fallback would silently start a different series.
-SCORED_PROMPTS = frozenset({"claims", "compare", "deep", "forecast", "resolve"})
+SCORED_PROMPTS = frozenset({"claims", "compare", "deep", "expect", "forecast", "resolve"})   # expect: M3-5 seeding
 
 # The token budget of this process (plan 5.5): input plus output tokens of real calls made since
 # set_budget. None means no limit. wp daily sets it; tools and benchmarks run without one.

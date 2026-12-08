@@ -48,6 +48,9 @@ wp claims [--write] [--all|--days N|--events IDS]  # M3-3: a claim and a probabi
                                    # a dry run unless --write (writes take events first seen in the last 3 days); not in wp daily yet
 wp resolve [--write] [--days N] [--events IDS]  # M3-4: new verified events against open claims and expectations
                                    # (blind); closes what timed out; a dry run unless --write; not in wp daily yet
+wp expect [--write]                # M3-5: first expectations (with probabilities) for active threads that have none
+wp compare [--write] [--replay DATE [--until DATE]]  # M3-5: surprise marks for new events on threads with open
+                                   # expectations; --replay marks a past period and writes nothing; not in wp daily yet
 wp state [--write]                 # revise thread state from newly filed events; a dry run unless --write (part of wp daily)
                                    # dry runs of assign, discover and state keep their model answers in the cache
 ops/install.sh [HH:MM]             # install the daily LaunchAgent (ask the user first)

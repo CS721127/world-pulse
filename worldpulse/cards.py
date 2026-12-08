@@ -111,14 +111,18 @@ JUDGMENT_MODES = ("auto", "scope", "none")
 
 
 def thread_card(con: sqlite3.Connection, thread_id: int, *, recent: int = 5, exclude_events=(),
-                as_of: str | None = None, judgment: str = "auto") -> str:
+                as_of: str | None = None, judgment: str = "auto", version_id: int | None = None) -> str:
     """The card for one thread: header, FACTS (the `recent` latest events) and,
     unless left out (see module doc), EARLIER JUDGMENT.
 
     judgment: "auto" (the default) as the module doc says; "scope" keeps only the scope
     note under EARLIER JUDGMENT, with no state points, drivers or expectations, whatever
     as_of and exclude_events are (for replays that need the note but not the stored state;
-    no section when the thread has no note); "none" leaves the section out."""
+    no section when the thread has no note); "none" leaves the section out.
+
+    version_id: show that version of the thread's state under EARLIER JUDGMENT, whatever as_of and
+    exclude_events are: the caller vouches that it was written without the events left out (M3
+    compare: the version current when the new events were first seen)."""
     if judgment not in JUDGMENT_MODES:
         raise ValueError(f"judgment must be one of {JUDGMENT_MODES}, got {judgment!r}")
     th = con.execute(
@@ -165,10 +169,16 @@ def thread_card(con: sqlite3.Connection, thread_id: int, *, recent: int = 5, exc
             rel = f" (formal relation: {scope['relation']})" if scope["relation"] else ""
             parts += [JUDGMENT, f"  Scope{rel}: {' '.join(scope['note'].split())}"]
         return "\n".join(parts)
-    leaks = as_of is not None or bool(excluded & set(rows))
+    leaks = (as_of is not None or bool(excluded & set(rows))) and version_id is None
     if not leaks and judgment == "auto":
-        v = con.execute("SELECT state_points, drivers, expected_next FROM thread_versions"
-                        " WHERE thread_id = ? AND superseded_at IS NULL", (thread_id,)).fetchone()
+        if version_id is None:
+            v = con.execute("SELECT state_points, drivers, expected_next FROM thread_versions"
+                            " WHERE thread_id = ? AND superseded_at IS NULL", (thread_id,)).fetchone()
+        else:
+            v = con.execute("SELECT state_points, drivers, expected_next FROM thread_versions"
+                            " WHERE thread_id = ? AND id = ?", (thread_id, version_id)).fetchone()
+            if v is None:
+                raise KeyError(f"version {version_id} is not a version of thread {thread_id}")
         scope = _scope(con, thread_id)
         parts.append(JUDGMENT)
         if scope is not None:

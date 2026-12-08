@@ -328,6 +328,47 @@ def cmd_resolve(args) -> int:
     return 0
 
 
+def cmd_expect(args) -> int:
+    """First expectations, with probabilities, for active threads that have none (M3-5). Dry unless --write."""
+    from . import llm, surprise
+    from .store import Store
+    con = db.world()
+    if not args.write:
+        recs = surprise.seed(con, None, surprise.Config(), dry_run=True)
+        print(f"{len(recs)} thread(s); nothing written")
+        return 0
+    store = Store(con)
+    e, f = llm.load_prompt(surprise.EXPECT), llm.load_prompt("forecast")
+    run_id = store.start_run("daily", llm.model_for(e.tier), f"{e.version}+{f.version}", note="wp expect --write")
+    report = surprise.run_seed(con, run_id)
+    store.end_run(run_id, note=json.dumps({"expect": report}))
+    print(json.dumps(report, indent=1))
+    return 0
+
+
+def cmd_compare(args) -> int:
+    """Surprise marks for new events on threads with open expectations (M3-5). Dry unless --write;
+    --replay DATE marks the events after DATE against expectations seeded from the state of then."""
+    from . import llm, surprise
+    from .store import Store
+    con = db.world()
+    if args.replay:
+        out = surprise.replay(con, args.replay, args.until)
+        print(json.dumps(out["counts"], indent=1))
+        return 0
+    if not args.write:
+        recs = surprise.compare(con, None, surprise.Config(), dry_run=True)
+        print(f"{len(recs)} mark(s); nothing written")
+        return 0
+    store = Store(con)
+    p = llm.load_prompt(surprise.COMPARE)
+    run_id = store.start_run("daily", llm.model_for(p.tier), p.version, note="wp compare --write")
+    report = surprise.run_compare(con, run_id)
+    store.end_run(run_id, note=json.dumps({"compare": report}))
+    print(json.dumps(report, indent=1))
+    return 0
+
+
 def cmd_correct(args) -> int:
     """Apply one correction under a human run; it is recorded (or resolved) in user.db.corrections."""
     from . import corrections as cx
@@ -638,6 +679,19 @@ def main(argv: list[str] | None = None) -> int:
     s.add_argument("--days", type=float, default=3, help="events first seen within this many days are paired")
     s.add_argument("--events", help="only these event ids, comma-separated")
     s.set_defaults(fn=cmd_resolve)
+
+    s = sub.add_parser("expect", help="first expectations with probabilities for active threads that have none"
+                                      " (M3-5); a dry run unless --write; not part of wp daily yet")
+    s.add_argument("--write", action="store_true")
+    s.set_defaults(fn=cmd_expect)
+
+    s = sub.add_parser("compare", help="surprise marks for new events on threads with open expectations (M3-5);"
+                                       " a dry run unless --write; not part of wp daily yet")
+    s.add_argument("--write", action="store_true")
+    s.add_argument("--replay", metavar="DATE", help="seed from the state as of DATE and mark the events after it;"
+                                                    " writes nothing")
+    s.add_argument("--until", metavar="DATE", help="replay: last first-seen time to include")
+    s.set_defaults(fn=cmd_compare)
 
     s = sub.add_parser("correct", help="apply a correction to the structure under a human run (M2-7)")
     cs = s.add_subparsers(dest="action", required=True)
