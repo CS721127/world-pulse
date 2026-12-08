@@ -16,6 +16,8 @@ Every correction
     move_event      change an event's home topic     status        set an event's status
     reject_thread   the thread is wrong; its events are released
     merge_threads   fold B into A                    rename_thread correct a title
+    resolution      set what became of a claim or expectation (M3-4): the resolver's own rows stay,
+                    and the correction is a new outcome row under the human run
 """
 from __future__ import annotations
 
@@ -31,7 +33,7 @@ RUN_VERSION = "correction-v1"
 CITE = re.compile(r"\s*\[#(\d+)\]")
 TARGETS = {"link": "event", "unlink": "event", "merge_events": "event", "split_event": "event",
            "move_event": "event", "status": "event", "reject_thread": "thread", "merge_threads": "thread",
-           "rename_thread": "thread"}
+           "rename_thread": "thread", "resolution": "claim"}
 
 
 class CorrectionError(ValueError):
@@ -39,7 +41,8 @@ class CorrectionError(ValueError):
 
 
 # ------------------------------------------------------------- user.db side --
-def _record(ucon: sqlite3.Connection, action: str, target_id: int, note: str, correction_id: int | None) -> int:
+def _record(ucon: sqlite3.Connection, action: str, target_id: int, note: str, correction_id: int | None,
+            target_type: str | None = None) -> int:
     """Resolve the flagged correction, or record this one as a resolved correction. Returns its id."""
     if correction_id is not None:
         row = ucon.execute("SELECT id, resolved_at FROM corrections WHERE id = ?", (correction_id,)).fetchone()
@@ -50,7 +53,7 @@ def _record(ucon: sqlite3.Connection, action: str, target_id: int, note: str, co
         ucon.execute("UPDATE corrections SET resolved_at = ? WHERE id = ?", (db.now(), correction_id))
         return correction_id
     cur = ucon.execute("INSERT INTO corrections (target_type, target_id, note, created_at, resolved_at)"
-                       " VALUES (?,?,?,?,?)", (TARGETS[action], target_id, note, db.now(), db.now()))
+                       " VALUES (?,?,?,?,?)", (target_type or TARGETS[action], target_id, note, db.now(), db.now()))
     return cur.lastrowid
 
 
@@ -146,12 +149,16 @@ def apply(world: sqlite3.Connection, user: sqlite3.Connection, action: str, *, c
                 s.merge_threads(run, kw["keep"], kw["absorb"], why)
             elif action == "rename_thread":
                 s.rename_thread(run, kw["thread"], kw["title"], why)
+            elif action == "resolution":
+                result = s.set_outcome(run, kw["kind"], kw["target"], kw["status"], why, event_id=kw.get("event"))
     except (CorrectionError, InvariantError):
         s.end_run(run, note=json.dumps({"failed": action, **kw}))
         raise
     s.end_run(run)
-    target = kw.get("event", kw.get("thread", kw.get("keep")))
-    cid = _record(user, action, target, note, correction_id)
+    if action == "resolution":
+        cid = _record(user, action, kw["target"], note, correction_id, target_type=kw["kind"])
+    else:
+        cid = _record(user, action, kw.get("event", kw.get("thread", kw.get("keep"))), note, correction_id)
     return {"run_id": run, "correction_id": cid, "result": result}
 
 

@@ -1364,10 +1364,12 @@ class Store:
         return cur.lastrowid
 
     def set_outcome(self, run_id: int, target_kind: str, target_id: int, status: str, reason: str, *,
-                    event_id: int | None = None, by_code: bool = False) -> int:
+                    event_id: int | None = None, by_code: bool = False, evidence_at: str | None = None) -> int:
         """What became of a claim, expectation or prediction. Decided targets stay decided, except
-        that a closed claim can reopen. A withdrawn expectation cites an event of its thread
-        (invariant 17); a status that an event decided names that event."""
+        that a closed claim can reopen; a human run (a correction) may set any status. A withdrawn
+        expectation cites an event of its thread (invariant 17); a status that an event decided
+        names that event, and evidence_at (when the evidence was first fetched; by default the
+        event's first_seen_at) decides whether the outcome is scored (scored_forecasts)."""
         run = self._run(run_id)
         if run["kind"] not in SCORING_RUN_KINDS | {"human"}:
             raise InvariantError(f"invariant 15: a {run['kind']} run decides no outcome")
@@ -1377,7 +1379,10 @@ class Store:
         if not reason.strip():
             raise InvariantError("an outcome needs a reason")
         current = self.target_status(target_kind, target_id)
-        if status == "open":
+        if run["kind"] == "human":
+            if status == current:
+                raise InvariantError(f"{target_kind} {target_id} is already {current}")
+        elif status == "open":
             if not (target_kind == "claim" and current == "closed"):
                 raise InvariantError(f"only a closed claim reopens; {target_kind} {target_id} is {current}")
         elif current != "open":
@@ -1385,20 +1390,36 @@ class Store:
         if status in EVENT_DECIDED and event_id is None:
             raise InvariantError(f"a {target_kind} {status} names the event that decided it")
         if event_id is not None:
-            self._live_event(event_id)
+            evidence_at = evidence_at or self._live_event(event_id)["first_seen_at"]
         if target_kind == "expectation" and status in ("withdrawn", "met") and event_id is not None \
                 and event_id not in self.thread_event_ids(target["thread_id"]):
             raise InvariantError(f"invariant 17: event {event_id} is not in thread {target['thread_id']}")
         with self.tx():
             cur = self.con.execute(
-                "INSERT INTO outcomes (target_kind, target_id, status, reason, event_id, by_code, run_id, recorded_at)"
-                " VALUES (?,?,?,?,?,?,?,?)",
-                (target_kind, target_id, status, reason, event_id, int(by_code), run_id, now()))
+                "INSERT INTO outcomes (target_kind, target_id, status, reason, event_id, by_code, run_id, recorded_at,"
+                " evidence_at) VALUES (?,?,?,?,?,?,?,?,?)",
+                (target_kind, target_id, status, reason, event_id, int(by_code), run_id, now(), evidence_at))
             if target_kind == "claim" and status in ("confirmed", "denied"):
                 ev = self._event(target["event_id"])
                 self.log_change(run_id, "claim_resolved", domain_id=ev["domain_id"], topic_id=ev["topic_id"],
                                 event_id=target["event_id"],
                                 detail={"claim_id": target_id, "status": status, "by_event": event_id})
+        return cur.lastrowid
+
+    def add_resolution_check(self, run_id: int, event_id: int, target_kind: str, target_id: int, through_item: int,
+                             outcome: str, reason: str) -> int:
+        """One judgment of the resolver on one pairing, "unrelated" included (M3-4)."""
+        self._scoring_run(run_id)
+        self._event(event_id)
+        self._target(target_kind, target_id)
+        allowed = {"claim": {"confirmed", "denied", "unrelated"}, "expectation": {"met", "missed", "unrelated"}}
+        if target_kind not in allowed or outcome not in allowed[target_kind]:
+            raise InvariantError(f"a {target_kind} resolves as one of {sorted(allowed.get(target_kind, ()))}")
+        with self.tx():
+            cur = self.con.execute(
+                "INSERT INTO resolution_checks (event_id, target_kind, target_id, through_item, outcome, reason, run_id,"
+                " recorded_at) VALUES (?,?,?,?,?,?,?,?)",
+                (event_id, target_kind, target_id, through_item, outcome, reason, run_id, now()))
         return cur.lastrowid
 
     def version_at(self, thread_id: int, at: str) -> sqlite3.Row | None:
@@ -1829,6 +1850,10 @@ def check(con: sqlite3.Connection) -> list[str]:
                    " AND o.status = 'withdrawn'"):
             if r["event_id"] is None or r["event_id"] not in all_links.get(r["thread_id"], set()):
                 v.append(f"[17] expectation {r['target_id']} was withdrawn without citing an event of its thread")
+        for r in q("SELECT id, target_kind, target_id FROM outcomes WHERE event_id IS NOT NULL AND evidence_at IS NULL"
+                   " AND EXISTS (SELECT 1 FROM sqlite_master WHERE name = 'resolution_checks')"):
+            v.append(f"[resolve] outcome {r['id']} of {r['target_kind']} {r['target_id']} names an event but no"
+                     " evidence time")
         for r in q("SELECT u.id FROM pattern_uses u JOIN forecasts f ON f.id = u.forecast_id WHERE f.arm != 'memory'"):
             v.append(f"[19] pattern use {r['id']} belongs to a no_memory forecast")
         for table in ("claims", "expectations", "predictions", "forecasts", "outcomes", "surprise_marks"):

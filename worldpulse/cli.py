@@ -308,6 +308,26 @@ def cmd_claims(args) -> int:
     return 0
 
 
+def cmd_resolve(args) -> int:
+    """New evidence against open claims and expectations (M3-4). A dry run unless --write."""
+    from . import llm, resolve
+    from .store import Store
+    con = db.world()
+    ids = [int(x) for x in args.events.split(",")] if args.events else None
+    cfg = resolve.Config(lookback_days=args.days)
+    if not args.write:
+        recs = resolve.run(con, None, cfg, dry_run=True, event_ids=ids)
+        print(f"{len(recs)} event(s) judged; nothing written")
+        return 0
+    store = Store(con)
+    p = llm.load_prompt(resolve.PROMPT)
+    run_id = store.start_run("daily", llm.model_for(p.tier), p.version, note="wp resolve --write")
+    report = resolve.run_resolve(con, run_id, cfg)
+    store.end_run(run_id, note=json.dumps({"resolve": report}))
+    print(json.dumps(report, indent=1))
+    return 0
+
+
 def cmd_correct(args) -> int:
     """Apply one correction under a human run; it is recorded (or resolved) in user.db.corrections."""
     from . import corrections as cx
@@ -322,7 +342,9 @@ def cmd_correct(args) -> int:
           "status": lambda: {"event": args.event, "status": args.status},
           "reject-thread": lambda: {"thread": args.thread},
           "merge-threads": lambda: {"keep": args.keep, "absorb": args.absorb},
-          "rename-thread": lambda: {"thread": args.thread, "title": args.title}}[args.action]()
+          "rename-thread": lambda: {"thread": args.thread, "title": args.title},
+          "resolution": lambda: {"kind": args.kind, "target": args.target, "status": args.status,
+                                 "event": args.event}}[args.action]()
     try:
         out = cx.apply(db.world(), db.user(), args.action.replace("-", "_"), correction_id=args.correction,
                        reason=args.reason or "", **kw)
@@ -610,6 +632,13 @@ def main(argv: list[str] | None = None) -> int:
     s.add_argument("--events", help="dry run: only these event ids, comma-separated")
     s.set_defaults(fn=cmd_claims)
 
+    s = sub.add_parser("resolve", help="new evidence against open claims and expectations (M3-4); a dry run"
+                                       " unless --write; not part of wp daily yet")
+    s.add_argument("--write", action="store_true")
+    s.add_argument("--days", type=float, default=3, help="events first seen within this many days are paired")
+    s.add_argument("--events", help="only these event ids, comma-separated")
+    s.set_defaults(fn=cmd_resolve)
+
     s = sub.add_parser("correct", help="apply a correction to the structure under a human run (M2-7)")
     cs = s.add_subparsers(dest="action", required=True)
 
@@ -642,6 +671,10 @@ def main(argv: list[str] | None = None) -> int:
     c.add_argument("keep", type=int); c.add_argument("absorb", type=int)
     c = corr("rename-thread", "correct a thread's title")
     c.add_argument("thread", type=int); c.add_argument("title")
+    c = corr("resolution", "set what became of a claim or expectation (M3-4)")
+    c.add_argument("kind", choices=["claim", "expectation"]); c.add_argument("target", type=int)
+    c.add_argument("status", choices=["open", "confirmed", "denied", "closed", "met", "missed", "withdrawn", "expired"])
+    c.add_argument("--event", type=int, help="the event that settles it (required for confirmed, denied, met, withdrawn)")
 
     s = sub.add_parser("weekly", help="build the weekly review packet (narrative proposals by the synth tier)")
     s.set_defaults(fn=cmd_weekly)

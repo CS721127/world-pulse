@@ -24,7 +24,7 @@ wp export-gold --v2                # live period from corrected and audited rows
 wp weekly                          # weekly review packet → curation/review/weekly-<year>-W<week>.md (Opus proposals)
 wp review [accept|edit|reject ID ["text"]]  # list or decide narrative proposals (a human decision; the user's call)
 wp correct ACTION ... [--correction ID] [--reason R]  # link, unlink [--revise-state], merge-events, split-event,
-                                   # move-event, status, reject-thread, merge-threads, rename-thread (human runs only:
+                                   # move-event, status, reject-thread, merge-threads, rename-thread, resolution (human runs only:
                                    # never apply one in the user's name without their say)
 wp audit links|threads|state [--sheet F]; wp audit import F; wp audit report  # the user's verdicts (M2-10): labels
                                    # only, never filled in by a model
@@ -46,6 +46,8 @@ wp discover [--write]              # new threads among events no thread holds; a
 wp eval-discover [--db F]          # discovery from nothing on a scratch copy, scored against the threads (model calls)
 wp claims [--write] [--all|--days N|--events IDS]  # M3-3: a claim and a probability per new unverified event;
                                    # a dry run unless --write (writes take events first seen in the last 3 days); not in wp daily yet
+wp resolve [--write] [--days N] [--events IDS]  # M3-4: new verified events against open claims and expectations
+                                   # (blind); closes what timed out; a dry run unless --write; not in wp daily yet
 wp state [--write]                 # revise thread state from newly filed events; a dry run unless --write (part of wp daily)
                                    # dry runs of assign, discover and state keep their model answers in the cache
 ops/install.sh [HH:MM]             # install the daily LaunchAgent (ask the user first)
