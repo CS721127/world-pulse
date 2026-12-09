@@ -51,6 +51,8 @@ wp resolve [--write] [--days N] [--events IDS]  # M3-4: new verified events agai
 wp expect [--write]                # M3-5: first expectations (with probabilities) for active threads that have none
 wp compare [--write] [--replay DATE [--until DATE]]  # M3-5: surprise marks for new events on threads with open
                                    # expectations; --replay marks a past period and writes nothing; not in wp daily yet
+wp deep [--write]                  # M3-6: capped deep review of surprises, likely claims and cross-thread events;
+                                   # state edits, accounting of every open expectation, new ones; not in wp daily yet
 wp state [--write]                 # revise thread state from newly filed events; a dry run unless --write (part of wp daily)
                                    # dry runs of assign, discover and state keep their model answers in the cache
 ops/install.sh [HH:MM]             # install the daily LaunchAgent (ask the user first)

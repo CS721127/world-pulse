@@ -196,7 +196,7 @@ def apply_edits(cur: dict, obj: dict) -> tuple[dict, list[int]]:
                 flagged.append(len(points))
     new = {"points": points}
     for key in ("drivers", "expected_next"):
-        x = obj[key]
+        x = obj.get(key) or {"op": "keep"}      # the M3 deep path writes no expected_next: code builds it
         new[key] = cur[key] if x["op"] == "keep" else [" ".join(s.split()) for s in x["items"]]
     return new, flagged
 
@@ -229,12 +229,14 @@ def without(res: dict, drop: set[int], v: dict) -> dict:
     return {**res, "points": ops, "drivers": {"op": "keep"}, "expected_next": {"op": "keep"}}
 
 
-def _verified(con, llm_con, run_id, batch, results, cfg: Config, c, meter) -> tuple[list, list]:
+def _verified(con, llm_con, run_id, batch, results, cfg, c, meter, *, prompt: str = PROMPT,
+              check=check_state) -> tuple[list, list]:
     """Check every newly written point against its sources with the verifier model. A fault goes
     back to the writer once, with the verifier's words; what still fails is left out, and the rest
     of the edit stands. Without a verdict nothing of that thread is written: it waits.
-    Returns (replies, per-thread check records)."""
-    writer = (cfg.llm.get(PROMPT) or {}).get("model") or llm.model_for(llm.load_prompt(PROMPT).tier)
+    Returns (replies, per-thread check records). prompt and check: the writer's (the M3 deep path
+    passes its own; cfg then needs .llm, .verify and .workers)."""
+    writer = (cfg.llm.get(prompt) or {}).get("model") or llm.model_for(llm.load_prompt(prompt).tier)
     marks: list[list[dict]] = [[] for _ in batch]
     out = list(results)
 
@@ -264,8 +266,8 @@ def _verified(con, llm_con, run_id, batch, results, cfg: Config, c, meter) -> tu
                   " the whole reply again. Fix these points, or leave them out; keep the rest of your reply as it was:\n"
                   + "\n".join(f"- {t}\n  ({verdict}) {problem}" for t, verdict, problem in faults[k])
                   + "\nYour previous reply: " + json.dumps(results[k], ensure_ascii=False)} for k in back]
-        second = llm.complete_many(llm_con, run_id, PROMPT, again, check_state, workers=cfg.workers, meter=meter,
-                                   **llm_options(cfg, PROMPT))
+        second = llm.complete_many(llm_con, run_id, prompt, again, check, workers=cfg.workers, meter=meter,
+                                   **llm_options(cfg, prompt))
         for k, res in zip(back, second):
             if res is not None:
                 out[k] = res

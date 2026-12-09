@@ -369,6 +369,26 @@ def cmd_compare(args) -> int:
     return 0
 
 
+def cmd_deep(args) -> int:
+    """The deep path over its queue (M3-6). A dry run unless --write."""
+    from . import deep, llm
+    from .store import Store
+    con = db.world()
+    if not args.write:
+        recs = deep.run(con, None, deep.Config(), dry_run=True)
+        print(f"{len(recs)} thread(s); nothing written")
+        return 0
+    store = Store(con)
+    p = llm.load_prompt(deep.PROMPT)
+    run_id = store.start_run("daily", f"{llm.model_for(p.tier)}+{llm.model_for('synth')}",
+                             f"{p.version}+{llm.load_prompt('verify').version}+{llm.load_prompt('forecast').version}",
+                             note="wp deep --write")
+    report = deep.run_deep(con, run_id)
+    store.end_run(run_id, note=json.dumps({"deep": report}))
+    print(json.dumps(report, indent=1))
+    return 0
+
+
 def cmd_correct(args) -> int:
     """Apply one correction under a human run; it is recorded (or resolved) in user.db.corrections."""
     from . import corrections as cx
@@ -692,6 +712,11 @@ def main(argv: list[str] | None = None) -> int:
                                                     " writes nothing")
     s.add_argument("--until", metavar="DATE", help="replay: last first-seen time to include")
     s.set_defaults(fn=cmd_compare)
+
+    s = sub.add_parser("deep", help="the deep path: surprises, likely claims and multi-thread events rewrite state"
+                                    " and account for expectations (M3-6); a dry run unless --write; not in wp daily yet")
+    s.add_argument("--write", action="store_true")
+    s.set_defaults(fn=cmd_deep)
 
     s = sub.add_parser("correct", help="apply a correction to the structure under a human run (M2-7)")
     cs = s.add_subparsers(dest="action", required=True)

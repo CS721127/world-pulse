@@ -1422,6 +1422,49 @@ class Store:
                 (event_id, target_kind, target_id, through_item, outcome, reason, run_id, now()))
         return cur.lastrowid
 
+    def account_expectations(self, run_id: int, thread_id: int, keep: list[int],
+                             withdraw: list[tuple[int, int, str]]) -> dict[int, str]:
+        """Invariant 17: every open expectation of the thread is kept or withdrawn, none left out.
+        withdraw: (expectation, event cited, reason). A withdrawal citing an event marked against
+        that expectation is recorded as missed: the deep path does not get to withdraw a miss.
+        Returns {expectation: status written}."""
+        self._scoring_run(run_id)
+        open_ids = {x["id"] for x in self.open_expectations(thread_id)}
+        named = list(keep) + [w[0] for w in withdraw]
+        if len(named) != len(set(named)):
+            raise InvariantError("invariant 17: an expectation is both kept and withdrawn, or named twice")
+        if set(named) != open_ids:
+            missing, extra = sorted(open_ids - set(named)), sorted(set(named) - open_ids)
+            raise InvariantError("invariant 17: " + "; ".join(
+                ([f"open expectations {missing} are not accounted for"] if missing else [])
+                + ([f"{extra} are not open expectations of thread {thread_id}"] if extra else [])))
+        out = {}
+        with self.tx():
+            for xid, event_id, reason in withdraw:
+                against = self._one("SELECT 1 FROM surprise_marks WHERE event_id = ? AND expectation_id = ?"
+                                    " AND mark = 'against'", event_id, xid)
+                status = "missed" if against else "withdrawn"
+                self.set_outcome(run_id, "expectation", xid, status, reason, event_id=event_id)
+                out[xid] = status
+        return out
+
+    def add_deep_review(self, run_id: int, thread_id: int, decision: str, items: list[tuple[int, str]], *,
+                        version_id: int | None = None, rationale: str | None = None) -> int:
+        """The deep path took this thread for these queued (event, reason) items (M3-6)."""
+        self._scoring_run(run_id)
+        self._live_thread(thread_id)
+        if decision == "change" and not self._one(
+                "SELECT 1 FROM thread_versions WHERE id = ? AND thread_id = ? AND run_id = ?",
+                version_id, thread_id, run_id):
+            raise InvariantError(f"a 'change' names a version of thread {thread_id} written by run {run_id}")
+        with self.tx():
+            rid = self.con.execute(
+                "INSERT INTO deep_reviews (thread_id, decision, version_id, rationale, run_id, recorded_at)"
+                " VALUES (?,?,?,?,?,?)", (thread_id, decision, version_id, rationale, run_id, now())).lastrowid
+            self.con.executemany("INSERT INTO deep_review_events (review_id, event_id, thread_id, reason)"
+                                 " VALUES (?,?,?,?)", [(rid, e, thread_id, why) for e, why in items])
+        return rid
+
     def version_at(self, thread_id: int, at: str) -> sqlite3.Row | None:
         """The version of a thread that was current at a moment."""
         return self._one("SELECT * FROM thread_versions WHERE thread_id = ? AND recorded_at < ?"
