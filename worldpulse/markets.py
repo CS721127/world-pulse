@@ -229,9 +229,9 @@ def relevant_threads(con, question: str, threads: list[int], k: int) -> list[int
     return [threads[i] for i in sorted(range(len(threads)), key=lambda i: (-sims[i], threads[i]))[:k]]
 
 
-def _cards(con, q: dict, cfg: Config) -> str:
-    return "\n\n".join(cards.thread_card(con, t, recent=cfg.card_recent)
-                        for t in relevant_threads(con, q["question"], q["threads"], cfg.max_cards))
+def _cards(con, q: dict, cfg: Config) -> tuple[str, list[int]]:
+    ts = relevant_threads(con, q["question"], q["threads"], cfg.max_cards)
+    return "\n\n".join(cards.thread_card(con, t, recent=cfg.card_recent) for t in ts), ts
 
 
 def statement(q: dict, cfg: Config) -> dict:
@@ -311,13 +311,16 @@ def run(con: sqlite3.Connection, run_id: int | None, cfg: Config = Config(), cou
         if isinstance(counts, dict):
             counts.update(c.out())
         return recs
+    from . import record
+    mem = record.Memory(con, run_id, dry_run=dry_run)
     asks = []
     for q in chosen:
         s = statement(q, cfg)
-        text = _cards(con, q, cfg)
+        text, ts = _cards(con, q, cfg)
+        memory = mem.block(ts[0] if ts else None)
         recs.append({"q": q, "s": s, "cards": text, "blind": None, "rationale": None, "price": None,
                      "review": None, "prediction": None, "note": None})
-        asks.append(credibility.forecast_input([s], text))
+        asks.append(credibility.forecast_input([s], text, memory=memory, patterns=mem.patterns(memory)))
     mark = con.execute("SELECT COALESCE(MAX(id), 0) FROM llm_calls").fetchone()[0]
     llm_con, scratch = (structure._scratch_copy(con) if dry_run else (con, None))
     rid = None if dry_run else run_id
@@ -343,8 +346,9 @@ def run(con: sqlite3.Connection, run_id: int | None, cfg: Config = Config(), cou
                              "event_title": q["event_title"]}, url=q["url"])
                         rec["prediction"] = store.add_prediction(run_id, "market", q["question"], s["due"],
                                                                  s["criteria"], market_question_id=mq)
-                        store.add_forecast(run_id, "prediction", rec["prediction"], rec["blind"], series_id=series,
-                                           arm="memory", rationale=rec["rationale"])
+                        fid = store.add_forecast(run_id, "prediction", rec["prediction"], rec["blind"],
+                                                 series_id=series, arm="memory", rationale=rec["rationale"])
+                        record.record_use(store, run_id, p, {s["id"]: fid})
                 except InvariantError as err:
                     c["write_failed"] += 1
                     rec["note"] = f"not written: {err}"

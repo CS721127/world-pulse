@@ -184,8 +184,17 @@ def check_forecast(obj, v: dict) -> list[str]:
             p.append(f"{f.get('id')}: rationale must be a non-empty string")
     if sorted(map(str, seen)) != sorted(v["_ids"]):
         p.append(f"give exactly one forecast for each of the ids {v['_ids']}")
-    if not v["_memory"] and obj.get("pattern_use") is not None:
+    u = obj.get("pattern_use")
+    if u is not None and not v.get("_patterns"):
         p.append("pattern_use must be null: no pattern was given")
+    elif u is not None:
+        if not isinstance(u, dict) or u.get("pattern") not in v["_patterns"]:
+            p.append(f"pattern_use names one of the patterns shown ({v['_patterns']}) or is null")
+        elif str(u.get("id")) not in map(str, v["_ids"]):
+            p.append("pattern_use names the statement it concerns by its id")
+        elif u.get("chose") not in ("pattern", "history") or not all(
+                isinstance(u.get(k), str) and u[k].strip() for k in ("pattern_said", "history_said")):
+            p.append('pattern_use needs "pattern_said", "history_said" and "chose": "pattern" or "history"')
     return p
 
 
@@ -201,18 +210,20 @@ def scored_versions() -> dict[str, str]:
     return out
 
 
-def forecast_input(statements: list[dict], cards_text: str, *, memory: str = "") -> dict:
-    """One forecast call. statements: {id, statement, criteria, due, and any context lines}."""
+def forecast_input(statements: list[dict], cards_text: str, *, memory: str = "", patterns=()) -> dict:
+    """One forecast call. statements: {id, statement, criteria, due, and any context lines}. memory: the
+    record and patterns block of the memory arm (record.Memory), patterns: the ids it shows."""
     lines = []
     for s in statements:
         lines.append(f"[{s['id']}] {s['statement']}\n    criteria: {s['criteria']}\n    due: {s['due']}"
                      + "".join(f"\n    {k}: {s[k]}" for k in ("origins", "first_seen") if s.get(k) is not None))
     return {"today": now()[:10], "statements": "\n".join(lines), "cards": cards_text,
             "memory": ("\nYOUR RECORD AND PATTERNS (earlier judgments, not evidence)\n" + memory + "\n") if memory else "",
-            "pattern_rule": ('When a pattern above and the thread\'s own history point different ways, set "pattern_use"'
-                             ' to {"pattern": id, "pattern_said": "...", "history_said": "...", "chose": "pattern" or'
-                             ' "history"}; otherwise null.') if memory else "",
-            "_ids": [s["id"] for s in statements], "_memory": bool(memory)}
+            "pattern_rule": ('When a pattern above and the thread\'s own history point different ways for a statement,'
+                             ' set "pattern_use" to {"id": the statement\'s id, "pattern": the pattern\'s number,'
+                             ' "pattern_said": "...", "history_said": "...", "chose": "pattern" or "history"};'
+                             ' otherwise null.') if patterns else "",
+            "_ids": [s["id"] for s in statements], "_memory": bool(memory), "_patterns": list(patterns)}
 
 
 # ----------------------------------------------------------------- stage --
@@ -246,6 +257,8 @@ def run(con: sqlite3.Connection, run_id: int | None, cfg: Config = Config(), cou
     llm_con, scratch = (structure._scratch_copy(con) if dry_run else (con, None))
     rid = None if dry_run else run_id
     out = []
+    from . import record
+    mem = record.Memory(con, run_id, dry_run=dry_run)
     try:
         answers = llm.complete_many(llm_con, rid, CLAIMS, batch, check_claim, workers=cfg.workers, meter=meter,
                                     **llm_options(cfg, CLAIMS))
@@ -261,10 +274,12 @@ def run(con: sqlite3.Connection, run_id: int | None, cfg: Config = Config(), cou
                 continue
             rec["close_after"] = close_after(a["kind"], a.get("named_date"), ev["first_seen_at"])
             key = f"claim:{ev['id']}"
+            memory = mem.block(b["_thread"], ev["topic_id"])
             asks.append((rec, forecast_input(
                 [{"id": key, "statement": a["statement"], "criteria": a["criteria"], "due": rec["close_after"],
                   "origins": b["origins"], "first_seen": ev["first_seen_at"][:10]}],
-                "FACTS\n" + b["event"] + ("\n\n" + b["card"] if b["card"] else ""))))
+                "FACTS\n" + b["event"] + ("\n\n" + b["card"] if b["card"] else ""),
+                memory=memory, patterns=mem.patterns(memory))))
         probs = llm.complete_many(llm_con, rid, FORECAST, [x for _, x in asks], check_forecast, workers=cfg.workers,
                                   meter=meter, **llm_options(cfg, FORECAST)) if asks else []
     finally:
@@ -275,7 +290,7 @@ def run(con: sqlite3.Connection, run_id: int | None, cfg: Config = Config(), cou
     for (rec, _), p in zip(asks, probs):
         if p is not None:
             f = p["forecasts"][0]
-            rec["probability"], rec["rationale"] = float(f["probability"]), f["rationale"]
+            rec["probability"], rec["rationale"], rec["_reply"] = float(f["probability"]), f["rationale"], p
     series = None
     if not dry_run:
         series = store.ensure_series(run_id, llm.model_for(llm.load_prompt(FORECAST).tier), scored_versions())
@@ -299,8 +314,9 @@ def run(con: sqlite3.Connection, run_id: int | None, cfg: Config = Config(), cou
             with store.tx():
                 rec["claim_id"] = store.add_claim(run_id, rec["event"], a["statement"], a["kind"], a["criteria"],
                                                   rec["close_after"], b["_n"], named_date=a.get("named_date"))
-                store.add_forecast(run_id, "claim", rec["claim_id"], rec["probability"], series_id=series,
-                                   arm="memory", rationale=rec["rationale"], origins_seen=b["_n"])
+                fid = store.add_forecast(run_id, "claim", rec["claim_id"], rec["probability"], series_id=series,
+                                         arm="memory", rationale=rec["rationale"], origins_seen=b["_n"])
+                record.record_use(store, run_id, rec["_reply"], {f"claim:{rec['event']}": fid})
         except InvariantError as err:
             c["write_failed"] += 1
             rec["note"] = f"not written: {err}"

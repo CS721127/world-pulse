@@ -126,6 +126,8 @@ def seed(con: sqlite3.Connection, run_id: int | None, cfg: Config = Config(), co
     today = now()[:10]
     cardtext = {t: cards.thread_card(con, t, recent=cfg.card_recent) for t in chosen}
     batch = [_expect_input(cardtext[t], today, cfg) for t in chosen]
+    from . import record
+    mem = record.Memory(con, run_id, dry_run=dry_run)
     mark = con.execute("SELECT COALESCE(MAX(id), 0) FROM llm_calls").fetchone()[0]
     llm_con, scratch = _scratch(con, dry_run)
     rid = None if dry_run else run_id
@@ -137,7 +139,9 @@ def seed(con: sqlite3.Connection, run_id: int | None, cfg: Config = Config(), co
             if a is not None:
                 sts = [{"id": f"exp:{t}.{i}", "statement": x["statement"], "criteria": x["criteria"], "due": x["due"]}
                        for i, x in enumerate(a["expectations"], 1)]
-                asks.append((t, a, credibility.forecast_input(sts, cardtext[t])))
+                memory = mem.block(t)
+                asks.append((t, a, credibility.forecast_input(sts, cardtext[t], memory=memory,
+                                                              patterns=mem.patterns(memory))))
         probs = llm.complete_many(llm_con, rid, credibility.FORECAST, [x for *_, x in asks],
                                   credibility.check_forecast, workers=cfg.workers, meter=meter,
                                   **llm_options(cfg, credibility.FORECAST)) if asks else []
@@ -165,10 +169,12 @@ def seed(con: sqlite3.Connection, run_id: int | None, cfg: Config = Config(), co
             continue
         try:
             with store.tx():
-                for x in rec["expectations"]:
+                fids = {}
+                for i, x in enumerate(rec["expectations"], 1):
                     xid = store.add_expectation(run_id, t, x["statement"], x["due"], x["criteria"])
-                    store.add_forecast(run_id, "expectation", xid, x["probability"], series_id=series, arm="memory",
-                                       rationale=x["rationale"])
+                    fids[f"exp:{t}.{i}"] = store.add_forecast(run_id, "expectation", xid, x["probability"],
+                                                              series_id=series, arm="memory", rationale=x["rationale"])
+                record.record_use(store, run_id, p, fids)
             c["expectations"] += len(rec["expectations"])
         except InvariantError as err:
             c["write_failed"] += 1

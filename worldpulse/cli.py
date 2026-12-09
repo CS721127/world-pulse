@@ -435,6 +435,29 @@ def cmd_score(args) -> int:
     return 0
 
 
+def cmd_patterns(args) -> int:
+    """Weekly patterns from settled cases (M3-9). A dry run unless --write; --memory T shows what the memory
+    arm would read for thread T."""
+    from . import llm, patterns, record
+    from .store import Store
+    con = db.world()
+    if args.memory is not None:
+        print(record.Memory(con).block(args.memory) or "(empty: nothing resolved in this series and no pattern fits)")
+        return 0
+    if not args.write:
+        patterns.run(con, None, patterns.Config(), dry_run=True, since="" if args.all else None)
+        for p in record.active_patterns(con):
+            print(record.pattern_line(p))
+        return 0
+    store = Store(con)
+    pp = llm.load_prompt(patterns.PROMPT)
+    run_id = store.start_run("weekly", llm.model_for(pp.tier), pp.version, note="wp patterns --write")
+    report = patterns.run_patterns(con, run_id)
+    store.end_run(run_id, note=json.dumps({"patterns": report}))
+    print(json.dumps(report, indent=1))
+    return 0
+
+
 def cmd_correct(args) -> int:
     """Apply one correction under a human run; it is recorded (or resolved) in user.db.corrections."""
     from . import corrections as cx
@@ -830,6 +853,13 @@ def main(argv: list[str] | None = None) -> int:
     s.add_argument("--seed", type=int)
     s.add_argument("--sheet", metavar="FILE", help="write a fill-in sheet instead of asking in the terminal")
     s.set_defaults(fn=cmd_audit)
+
+    s = sub.add_parser("patterns", help="weekly: patterns from settled cases, their evidence and retirement (M3-9);"
+                                        " a dry run unless --write")
+    s.add_argument("--write", action="store_true")
+    s.add_argument("--all", action="store_true", help="dry run over every settled case, not only those since the last run")
+    s.add_argument("--memory", type=int, metavar="THREAD", help="print the memory arm's record and patterns for a thread")
+    s.set_defaults(fn=cmd_patterns)
 
     s = sub.add_parser("score", help="the scoreboard: calibration, Brier against baselines, projection hits, surprise"
                                      " share, lead time, misses, connection accuracy (M3-8); read-only")

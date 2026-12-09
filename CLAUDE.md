@@ -57,6 +57,8 @@ wp markets [--write]               # M3-7: Polymarket questions on thread subjec
                                    # price, a review when far apart, resolution by the market; not in wp daily yet
 wp directions [--write] [--topics IDS]  # M3-7 (weekly): directions across a topic's threads, with probabilities
 wp score [--series N] [--json]     # M3-8: the scoreboard by code (also GET /api/score); read-only
+wp patterns [--write] [--all] [--memory T]  # M3-9 (weekly): patterns from settled cases; --memory shows what
+                                   # the memory arm reads for thread T (record digest and patterns)
 wp state [--write]                 # revise thread state from newly filed events; a dry run unless --write (part of wp daily)
                                    # dry runs of assign, discover and state keep their model answers in the cache
 ops/install.sh [HH:MM]             # install the daily LaunchAgent (ask the user first)

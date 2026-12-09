@@ -139,7 +139,7 @@ def _events_text(con, items: list[dict], cfg: Config) -> str:
                      + "".join("\n    source: " + h for h in heads[i["event"]]) for i in items)
 
 
-def deep_input(con, t: int, items: list[dict], cfg: Config, *, memory: str = "") -> dict:
+def deep_input(con, t: int, items: list[dict], cfg: Config, *, memory: str = "", patterns=()) -> dict:
     store = Store(con)
     cur_v = con.execute("SELECT id FROM thread_versions WHERE thread_id = ? AND superseded_at IS NULL", (t,)).fetchone()[0]
     today = date.fromisoformat(now()[:10])
@@ -153,14 +153,14 @@ def deep_input(con, t: int, items: list[dict], cfg: Config, *, memory: str = "")
                                   for x in xs) or "(none)",
         "memory": ("\nYOUR RECORD AND PATTERNS (earlier judgments, not evidence)\n" + memory + "\n") if memory else "",
         "pattern_rule": ("For a pattern above that this case supports or contradicts, add {\"pattern\": id, \"verdict\":"
-                         " \"supports\" or \"contradicts\", \"event\": id, \"note\": \"...\"}.") if memory else
+                         " \"supports\" or \"contradicts\", \"event\": id, \"note\": \"...\"}.") if patterns else
                         "No patterns are given: return an empty list.",
         "events": _events_text(con, items, cfg), "today": today.isoformat(),
         "min_due": (today + timedelta(days=cfg.min_due_days)).isoformat(),
         "max_due": (today + timedelta(days=cfg.max_due_days)).isoformat(), "feedback": "",
         "_thread": t, "_items": items, "_cur": cur, "_version": cur_v, "_n": len(cur["points"]),
         "_events": store.thread_event_ids(t), "_unverified": threadstate._unverified(con, store, t),
-        "_min": cfg.min_points, "_max": cfg.max_points, "_open": [x["id"] for x in xs], "_memory": bool(memory),
+        "_min": cfg.min_points, "_max": cfg.max_points, "_open": [x["id"] for x in xs], "_memory": bool(memory), "_patterns": list(patterns), "_memory_text": memory,
         "_later": {x["id"]: _later_events(con, t, x["recorded_at"]) for x in xs}}
 
 
@@ -219,8 +219,18 @@ def check_deep(obj, v: dict) -> list[str]:
     if kept + new > MAX_OPEN_EXPECTATIONS:
         p.append(f"{kept + new} expectations would be open; at most {MAX_OPEN_EXPECTATIONS}")
     notes = obj.get("pattern_notes", [])
-    if not v["_memory"] and notes:
+    if not isinstance(notes, list):
+        p.append("pattern_notes must be a list")
+    elif notes and not v.get("_patterns"):
         p.append("pattern_notes must be empty: no pattern was given")
+    else:
+        for i, n in enumerate(notes):
+            if not isinstance(n, dict) or n.get("pattern") not in v["_patterns"]:
+                p.append(f"pattern_notes[{i}]: name one of the patterns shown ({v['_patterns']})")
+            elif n.get("verdict") not in ("supports", "contradicts"):
+                p.append(f"pattern_notes[{i}]: verdict is \"supports\" or \"contradicts\"")
+            elif n.get("event") not in v["_events"]:
+                p.append(f"pattern_notes[{i}]: cite an event of this thread by its number")
     return p
 
 
@@ -244,7 +254,12 @@ def run(con: sqlite3.Connection, run_id: int | None, cfg: Config = Config(), cou
         if isinstance(counts, dict):
             counts.update(c.out())
         return []
-    batch = [deep_input(con, t, its, cfg) for t, its in sorted(by_thread.items())]
+    from . import record
+    mem = record.Memory(con, run_id, dry_run=dry_run)
+    batch = []
+    for t, its in sorted(by_thread.items()):
+        memory = mem.block(t)
+        batch.append(deep_input(con, t, its, cfg, memory=memory, patterns=mem.patterns(memory)))
     mark = con.execute("SELECT COALESCE(MAX(id), 0) FROM llm_calls").fetchone()[0]
     llm_con, scratch = (structure._scratch_copy(con) if dry_run else (con, None))
     rid = None if dry_run else run_id
@@ -259,7 +274,8 @@ def run(con: sqlite3.Connection, run_id: int | None, cfg: Config = Config(), cou
             if res is not None and new:
                 sts = [{"id": f"exp:new{n}", "statement": x["statement"], "criteria": x["criteria"], "due": x["due"]}
                        for n, x in enumerate(new, 1)]
-                asks.append((k, credibility.forecast_input(sts, b["card"])))
+                asks.append((k, credibility.forecast_input(sts, b["card"], memory=b["_memory_text"],
+                                                           patterns=b["_patterns"])))
         probs = llm.complete_many(llm_con, rid, credibility.FORECAST, [x for _, x in asks], credibility.check_forecast,
                                   workers=cfg.workers, meter=meter,
                                   **llm_options(cfg, credibility.FORECAST)) if asks else []
@@ -310,10 +326,16 @@ def run(con: sqlite3.Connection, run_id: int | None, cfg: Config = Config(), cou
                     vid = store.set_thread_state(run_id, t, after["points"], after["drivers"],
                                                  kept_text + [x["statement"] for x in new_x],
                                                  rationale=res.get("rationale"))
-                for x in new_x:
+                fids = {}
+                for n, x in enumerate(new_x, 1):
                     xid = store.add_expectation(run_id, t, x["statement"], x["due"], x["criteria"], version_id=vid)
-                    store.add_forecast(run_id, "expectation", xid, x["probability"], series_id=series, arm="memory",
-                                       rationale=x["rationale_p"])
+                    fids[f"exp:new{n}"] = store.add_forecast(run_id, "expectation", xid, x["probability"],
+                                                             series_id=series, arm="memory", rationale=x["rationale_p"])
+                if new_x:
+                    record.record_use(store, run_id, prob[k], fids)
+                for n in res.get("pattern_notes") or []:
+                    store.add_pattern_evidence(run_id, n["pattern"], [{"thread_id": t, "event_id": n["event"],
+                                                                       "verdict": n["verdict"], "note": n.get("note")}])
                 for m in marks:
                     store.add_point_check(run_id, t, m["text"], m["round"], m["verdict"], m["outcome"],
                                           verify.model(cfg.verify), m["problem"])

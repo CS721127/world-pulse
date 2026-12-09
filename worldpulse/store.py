@@ -53,7 +53,7 @@ ENTITY_KINDS = {"company", "product", "person", "institution", "model", "process
 CLAIM_TYPES = {"official", "reported", "rumour", "research", "opinion"}
 
 CITATION = re.compile(r"\[#(\d+)\]")
-JUDGMENT_CITATION = re.compile(r"\[[A-Za-z]+#\d+\]")   # [P#3], [T#4]...: not an event (invariant 18)
+JUDGMENT_CITATION = re.compile(r"\[[A-Za-z]+#?\d+\]")   # [P3], [P#3], [T#4]...: not an event (invariant 18)
 THREAD_CITATION = re.compile(r"\[T#(\d+)\]")
 ANY_CITATION = re.compile(r"\[T?#\d+\]")
 THREAD_ENTITY_ROLES = {"subject", "participant"}
