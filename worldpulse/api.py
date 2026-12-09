@@ -425,6 +425,13 @@ def _hours_since(ts: str | None) -> float | None:
     return round((datetime.now(timezone.utc) - t).total_seconds() / 3600, 1)
 
 
+@app.get("/api/score")
+def score_board(series: int | None = None):
+    """The scoreboard (M3-8), computed by code from the judgment tables, audits and the source registry."""
+    from . import score
+    return score.board(world(), db.user(), series_id=series)
+
+
 @app.get("/api/health")
 def health():
     """Operational state only: when collection last succeeded and how each source is doing."""

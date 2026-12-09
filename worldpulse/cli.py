@@ -427,6 +427,14 @@ def cmd_directions(args) -> int:
     return 0
 
 
+def cmd_score(args) -> int:
+    """The scoreboard (M3-8): every measure of plan 8.8 by code, per series. Read-only."""
+    from . import score
+    b = score.board(db.world(), db.user(), series_id=args.series)
+    print(json.dumps(b, indent=1) if args.json else score.render(b))
+    return 0
+
+
 def cmd_correct(args) -> int:
     """Apply one correction under a human run; it is recorded (or resolved) in user.db.corrections."""
     from . import corrections as cx
@@ -512,7 +520,8 @@ def cmd_audit(args) -> int:
         return 1 if r["problems"] else 0
     items = {"links": lambda: audit.sample_links(con, ucon, args.sample or 50, args.seed),
              "threads": lambda: audit.sample_threads(con, ucon),
-             "state": lambda: audit.sample_state(con, ucon, args.sample or 20, args.seed)}[args.what]()
+             "state": lambda: audit.sample_state(con, ucon, args.sample or 20, args.seed),
+             "missed": lambda: audit.sample_missed(con, ucon, args.sample or 30, args.seed)}[args.what]()
     if args.sheet:
         Path(args.sheet).write_text(audit.sheet(con, items))
         print(f"{len(items)} item(s) written to {args.sheet}; fill in the verdicts, then: wp audit import {args.sheet}")
@@ -799,8 +808,9 @@ def main(argv: list[str] | None = None) -> int:
     c = corr("rename-thread", "correct a thread's title")
     c.add_argument("thread", type=int); c.add_argument("title")
     c = corr("resolution", "set what became of a claim or expectation (M3-4)")
-    c.add_argument("kind", choices=["claim", "expectation"]); c.add_argument("target", type=int)
-    c.add_argument("status", choices=["open", "confirmed", "denied", "closed", "met", "missed", "withdrawn", "expired"])
+    c.add_argument("kind", choices=["claim", "expectation", "prediction"]); c.add_argument("target", type=int)
+    c.add_argument("status", choices=["open", "confirmed", "denied", "closed", "met", "missed", "withdrawn", "expired",
+                                      "true", "false", "void"])
     c.add_argument("--event", type=int, help="the event that settles it (required for confirmed, denied, met, withdrawn)")
 
     s = sub.add_parser("weekly", help="build the weekly review packet (narrative proposals by the synth tier)")
@@ -814,12 +824,18 @@ def main(argv: list[str] | None = None) -> int:
     s.set_defaults(fn=cmd_review)
 
     s = sub.add_parser("audit", help="your verdicts on samples of the model's work (M2-10)")
-    s.add_argument("what", choices=["links", "threads", "state", "import", "report"])
+    s.add_argument("what", choices=["links", "threads", "state", "missed", "import", "report"])
     s.add_argument("file", nargs="?", help="the filled sheet (import)")
-    s.add_argument("--sample", type=int, help="how many (default 50 links, 20 state versions)")
+    s.add_argument("--sample", type=int, help="how many (default 50 links, 20 state versions, 30 missed items)")
     s.add_argument("--seed", type=int)
     s.add_argument("--sheet", metavar="FILE", help="write a fill-in sheet instead of asking in the terminal")
     s.set_defaults(fn=cmd_audit)
+
+    s = sub.add_parser("score", help="the scoreboard: calibration, Brier against baselines, projection hits, surprise"
+                                     " share, lead time, misses, connection accuracy (M3-8); read-only")
+    s.add_argument("--series", type=int)
+    s.add_argument("--json", action="store_true")
+    s.set_defaults(fn=cmd_score)
 
     s = sub.add_parser("verify-state", help="check every current state point against its sources (report only; model calls)")
     s.set_defaults(fn=cmd_verify_state)

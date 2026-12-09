@@ -3,6 +3,8 @@
     links    a random sample of formal links written by model runs (assign, discover)
     threads  every thread a model run created (discover), not sampled
     state    a random sample of thread versions written by model runs; one verdict per point
+    missed   (M3-8, monthly) a sample of reference-outlet items from the last 30 days that back no event:
+             `wrong` when leaving it out was a miss, `right` when it rightly stayed out
 
 Verdicts go to user.db.audits through store.add_audit (append-only; the latest verdict counts):
 right | wrong | unsure for links and threads (a thread is `wrong` when it is spurious); right |
@@ -77,6 +79,17 @@ def sample_state(con, ucon, n: int = 20, seed: int | None = None) -> list[dict]:
             for r in pick]
 
 
+def sample_missed(con, ucon, n: int = 30, seed: int | None = None, days: int = 30) -> list[dict]:
+    done = _audited(ucon, "missed_story")
+    rows = [r for r in con.execute(
+        "SELECT ri.id FROM raw_items ri JOIN sources s ON s.id = ri.source_id WHERE s.is_reference = 1"
+        " AND ri.fetched_at >= datetime('now', ?) AND NOT EXISTS (SELECT 1 FROM event_sources es"
+        " WHERE es.raw_item_id = ri.id) ORDER BY ri.id", (f"-{days} days",)) if r["id"] not in done]
+    rng = random.Random((seed if seed is not None else date.today().toordinal()) + 2)
+    return [{"kind": "missed_story", "target": r["id"]} for r in sorted(rng.sample(rows, min(n, len(rows))),
+                                                                       key=lambda r: r["id"])]
+
+
 # ----------------------------------------------------------------- show --
 def show(con, item: dict) -> str:
     k = item["kind"]
@@ -92,6 +105,13 @@ def show(con, item: dict) -> str:
                           f"  event   {ev}"] + [f"          · {s['name']} ({s['role']}): {s['title']}" for s in srcs]
                          + [f"  thread  T{item['thread']} {title}",
                             f"  scope   {sc['note'] if sc else '(none)'}"])
+    if k == "missed_story":
+        r = con.execute("SELECT s.name, ri.title, ri.summary, ri.url, ri.published_at FROM raw_items ri"
+                        " JOIN sources s ON s.id = ri.source_id WHERE ri.id = ?", (item["target"],)).fetchone()
+        return "\n".join([f"MISSED? item {item['target']} backs no event: should the world model hold it?"
+                          " (wrong = it was a miss; right = rightly left out)",
+                          f"  {r['name']} · {(r['published_at'] or '')[:10]} · {r['title']}",
+                          f"  {(r['summary'] or '')[:300]}", f"  {r['url']}"])
     if k == "thread":
         return f"THREAD {item['target']}: is this a real continuing story with one subject? (wrong = spurious)\n" \
                + cards.thread_card(con, item["target"], recent=10)

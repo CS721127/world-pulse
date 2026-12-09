@@ -26,7 +26,7 @@ wp review [accept|edit|reject ID ["text"]]  # list or decide narrative proposals
 wp correct ACTION ... [--correction ID] [--reason R]  # link, unlink [--revise-state], merge-events, split-event,
                                    # move-event, status, reject-thread, merge-threads, rename-thread, resolution (human runs only:
                                    # never apply one in the user's name without their say)
-wp audit links|threads|state [--sheet F]; wp audit import F; wp audit report  # the user's verdicts (M2-10): labels
+wp audit links|threads|state|missed [--sheet F]; wp audit import F; wp audit report  # the user's verdicts (M2-10): labels
                                    # only, never filled in by a model
 wp verify-state                    # check every current state point against its sources (report only; model calls)
 wp adjudicate                      # blind model judgment of every replay-vs-draft dispute → corrections file
@@ -56,6 +56,7 @@ wp deep [--write]                  # M3-6: capped deep review of surprises, like
 wp markets [--write]               # M3-7: Polymarket questions on thread subjects: blind probability, then the
                                    # price, a review when far apart, resolution by the market; not in wp daily yet
 wp directions [--write] [--topics IDS]  # M3-7 (weekly): directions across a topic's threads, with probabilities
+wp score [--series N] [--json]     # M3-8: the scoreboard by code (also GET /api/score); read-only
 wp state [--write]                 # revise thread state from newly filed events; a dry run unless --write (part of wp daily)
                                    # dry runs of assign, discover and state keep their model answers in the cache
 ops/install.sh [HH:MM]             # install the daily LaunchAgent (ask the user first)
