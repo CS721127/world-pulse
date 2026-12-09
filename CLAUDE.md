@@ -61,6 +61,8 @@ wp patterns [--write] [--all] [--memory T]  # M3-9 (weekly): patterns from settl
                                    # the memory arm reads for thread T (record digest and patterns)
 wp ask "QUESTION" [--json] [--no-save]  # M3-11: answer from the world model alone (sources and reading apart);
                                    # stored in user.db, nothing about it in world.db; also POST /api/ask
+wp alert [--after RUN] [--send]    # M3-12: the one content alert (marks against expectation, waiting proposals);
+                                   # prints it unless --send; not in wp daily yet
 wp state [--write]                 # revise thread state from newly filed events; a dry run unless --write (part of wp daily)
                                    # dry runs of assign, discover and state keep their model answers in the cache
 ops/install.sh [HH:MM]             # install the daily LaunchAgent (ask the user first)

@@ -39,7 +39,8 @@ log = logging.getLogger("worldpulse")
 
 
 def notify(message: str, title: str = "WorldPulse") -> None:
-    """macOS notification. Operational only: no world-model content."""
+    """macOS notification. Operational alerts carry no world-model content; the one content alert (M3-12) is
+    assembled by code in alerts.py from titles already in the database."""
     esc = lambda s: s.replace("\\", "\\\\").replace('"', '\\"')  # noqa: E731
     try:
         subprocess.run(["/usr/bin/osascript", "-e", f'display notification "{esc(message)}" with title "{esc(title)}"'],

@@ -444,6 +444,22 @@ def cmd_ask(args) -> int:
     return 0
 
 
+def cmd_alert(args) -> int:
+    """M3-12: the content alert the latest successful daily run would send (printed); --send sends it."""
+    from . import alerts
+    from .daily import notify
+    con = db.world()
+    after = args.after if args.after is not None else alerts.previous_success(con, alerts.previous_success(con) or None)
+    if args.send:
+        r = alerts.send(con, after, notify)
+    else:
+        q = alerts.qualifying(con, after)
+        r = {"sent": False, "against": len(q["against"]), "proposals": len(q["proposals"]),
+             "text": alerts.message(con, q), "after_run": after}
+    print(json.dumps(r, indent=1))
+    return 0
+
+
 def cmd_patterns(args) -> int:
     """Weekly patterns from settled cases (M3-9). A dry run unless --write; --memory T shows what the memory
     arm would read for thread T."""
@@ -869,6 +885,13 @@ def main(argv: list[str] | None = None) -> int:
     s.add_argument("--json", action="store_true")
     s.add_argument("--no-save", action="store_true", help="answer without storing the question in user.db")
     s.set_defaults(fn=cmd_ask)
+
+    s = sub.add_parser("alert", help="the content alert (M3-12) for what runs after the previous successful daily"
+                                     " run wrote: marks against expectation, waiting narrative proposals; prints it"
+                                     " unless --send")
+    s.add_argument("--after", type=int, metavar="RUN", help="count what runs after this one wrote")
+    s.add_argument("--send", action="store_true", help="send the macOS notification")
+    s.set_defaults(fn=cmd_alert)
 
     s = sub.add_parser("patterns", help="weekly: patterns from settled cases, their evidence and retirement (M3-9);"
                                         " a dry run unless --write")
