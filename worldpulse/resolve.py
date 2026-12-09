@@ -32,7 +32,7 @@ from .store import InvariantError, Store
 log = logging.getLogger("worldpulse.resolve")
 
 PROMPT = "resolve"
-DECIDES = {"claim": {"confirmed", "denied"}, "expectation": {"met", "missed"}}
+DECIDES = {"claim": {"confirmed", "denied"}, "expectation": {"met", "missed"}, "prediction": {"true", "false"}}
 
 
 @dataclass(frozen=True)
@@ -70,7 +70,8 @@ def live_event(con: sqlite3.Connection, event_id: int) -> int:
 
 
 def open_targets(con: sqlite3.Connection) -> list[dict]:
-    """Claims that are open or closed (a closed claim reopens on evidence) and open expectations."""
+    """Claims that are open or closed (a closed claim reopens on evidence), open expectations and open
+    directions (M3-7; a market question is resolved by its market)."""
     st = Store(con)
     out = []
     for c in con.execute("SELECT c.*, e.first_seen_at ev_seen FROM claims c"
@@ -87,6 +88,12 @@ def open_targets(con: sqlite3.Connection) -> list[dict]:
                         "statement": x["statement"], "criteria": x["criteria"], "due": x["due"],
                         "since": x["recorded_at"], "recorded_at": x["recorded_at"], "event": None,
                         "thread": x["thread_id"]})
+    for x in con.execute("SELECT * FROM predictions WHERE kind = 'direction' ORDER BY id"):
+        if st.target_status("prediction", x["id"]) == "open":
+            out.append({"kind": "prediction", "id": x["id"], "key": f"dir:{x['id']}", "status": "open",
+                        "statement": x["statement"], "criteria": x["criteria"], "due": x["due"],
+                        "since": x["recorded_at"], "recorded_at": x["recorded_at"], "event": None,
+                        "thread": None, "topic": x["topic_id"]})
     return out
 
 
@@ -143,6 +150,7 @@ def pairs(con: sqlite3.Connection, cfg: Config = Config(), *, targets=None, even
     for r in con.execute("SELECT thread_id, entity_id FROM thread_entities WHERE removed_at IS NULL"
                          " AND role = 'subject'"):
         subjects.setdefault(r[0], set()).add(r[1])
+    topic_of = {r[0]: r[1] for r in con.execute("SELECT id, topic_id FROM threads")}
     judged: dict[tuple, int] = {}
     for r in con.execute("SELECT event_id, target_kind, target_id, MAX(through_item) t FROM resolution_checks"
                          " GROUP BY 1, 2, 3"):
@@ -173,6 +181,10 @@ def pairs(con: sqlite3.Connection, cfg: Config = Config(), *, targets=None, even
                                                 "same thread" if thread else "",
                                                 f"similarity {sim:.2f}" if sim is not None else "") if x)
                     add(e, t, len(shared) + 2 * thread + 3 * (sim or 0), why)
+        elif t["kind"] == "prediction":     # a direction: events filed in a thread of its topic
+            for e, r in events.items():
+                if r["first_seen_at"] > t["since"] and t["topic"] in {topic_of.get(x) for x in ix.threads.get(e, ())}:
+                    add(e, t, 1, "in the topic")
         else:
             for e, r in events.items():
                 if r["first_seen_at"] <= t["since"]:
@@ -239,15 +251,17 @@ def check_resolve(obj, v: dict) -> list[str]:
 
 # ----------------------------------------------------------------- stage --
 def timeouts(con: sqlite3.Connection, run_id: int | None, *, today: str | None = None, dry_run: bool = False) -> list[tuple]:
-    """Close open claims past close_after; expire open expectations past their due date."""
+    """Close open claims past close_after; expire open expectations past their due date; a direction
+    not shown true by its due date is false."""
     today = today or now()[:10]
     st = Store(con)
     done = []
     for t in open_targets(con):
         if t["status"] != "open" or t["due"] >= today:
             continue
-        status, reason = (("closed", f"no confirmation or denial by {t['due']}") if t["kind"] == "claim"
-                          else ("expired", f"not met by its due date {t['due']}"))
+        status, reason = {"claim": ("closed", f"no confirmation or denial by {t['due']}"),
+                          "expectation": ("expired", f"not met by its due date {t['due']}"),
+                          "prediction": ("false", f"not shown true by its due date {t['due']}")}[t["kind"]]
         if not dry_run:
             st.set_outcome(run_id, t["kind"], t["id"], status, reason, by_code=True)
         done.append((t["key"], status))

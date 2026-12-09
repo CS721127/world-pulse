@@ -1320,6 +1320,20 @@ class Store:
         return self._one("SELECT id FROM market_questions WHERE source = ? AND external_id = ?",
                          source, external_id)["id"]
 
+    def add_market_price(self, run_id: int, market_question_id: int, price: float) -> int:
+        """The market's price of "Yes", read by code only after the blind probability was committed (M3-7)."""
+        self._scoring_run(run_id)
+        if isinstance(price, bool) or not isinstance(price, (int, float)) or not 0 <= price <= 1:
+            raise InvariantError(f"a market price is between 0 and 1, not {price!r}")
+        pred = self._one("SELECT id FROM predictions WHERE market_question_id = ?", market_question_id)
+        if pred is None or not self._one("SELECT 1 FROM forecasts WHERE target_kind = 'prediction' AND target_id = ?"
+                                         " AND blind = 1", pred["id"]):
+            raise InvariantError(f"market question {market_question_id}: no price before a blind probability")
+        with self.tx():
+            cur = self.con.execute("INSERT INTO market_prices (market_question_id, price, fetched_at, run_id)"
+                                   " VALUES (?,?,?,?)", (market_question_id, float(price), now(), run_id))
+        return cur.lastrowid
+
     def add_prediction(self, run_id: int, kind: str, statement: str, due: str, criteria: str, *,
                        topic_id: int | None = None, market_question_id: int | None = None) -> int:
         self._scoring_run(run_id)
@@ -1353,8 +1367,19 @@ class Store:
             raise InvariantError(f"invariant 15: {target_kind} {target_id} is already {status}")
         if target_kind == "claim" and self._event(target["event_id"])["is_backfill"]:
             raise InvariantError(f"invariant 15: claim {target_id} is about a backfill event")
-        if market_price is not None and not (target_kind == "prediction" and target["kind"] == "market"):
+        market = target_kind == "prediction" and target["kind"] == "market"
+        if market_price is not None and not market:
             raise InvariantError("only a market prediction records a market price")
+        if not blind:
+            # M3-7: a review that saw the market price follows a blind commitment and names the price seen.
+            if not market or market_price is None:
+                raise InvariantError("only a market prediction is forecast with the price in view, and names it")
+            if not self._one("SELECT 1 FROM forecasts WHERE target_kind = 'prediction' AND target_id = ? AND arm = ?"
+                             " AND blind = 1", target_id, arm):
+                raise InvariantError(f"prediction {target_id}: the blind probability comes before the price")
+        elif market and (market_price is not None or self._one(
+                "SELECT 1 FROM market_prices WHERE market_question_id = ?", target["market_question_id"])):
+            raise InvariantError(f"prediction {target_id}: a blind probability is given before any price is read")
         with self.tx():
             cur = self.con.execute(
                 "INSERT INTO forecasts (target_kind, target_id, probability, rationale, origins_seen, market_price,"
@@ -1389,6 +1414,9 @@ class Store:
             raise InvariantError(f"{target_kind} {target_id} is already {current}")
         if status in EVENT_DECIDED and event_id is None:
             raise InvariantError(f"a {target_kind} {status} names the event that decided it")
+        if target_kind == "prediction" and target["kind"] == "market" and run["kind"] != "human" \
+                and (not by_code or event_id is not None):
+            raise InvariantError(f"prediction {target_id}: a market question is resolved by its market, in code")
         if event_id is not None:
             evidence_at = evidence_at or self._live_event(event_id)["first_seen_at"]
         if target_kind == "expectation" and status in ("withdrawn", "met") and event_id is not None \
@@ -1412,9 +1440,12 @@ class Store:
         self._scoring_run(run_id)
         self._event(event_id)
         self._target(target_kind, target_id)
-        allowed = {"claim": {"confirmed", "denied", "unrelated"}, "expectation": {"met", "missed", "unrelated"}}
+        allowed = {"claim": {"confirmed", "denied", "unrelated"}, "expectation": {"met", "missed", "unrelated"},
+                   "prediction": {"true", "false", "unrelated"}}
         if target_kind not in allowed or outcome not in allowed[target_kind]:
             raise InvariantError(f"a {target_kind} resolves as one of {sorted(allowed.get(target_kind, ()))}")
+        if target_kind == "prediction" and self._target("prediction", target_id)["kind"] != "direction":
+            raise InvariantError(f"prediction {target_id}: a market question is resolved by its market, not from news")
         with self.tx():
             cur = self.con.execute(
                 "INSERT INTO resolution_checks (event_id, target_kind, target_id, through_item, outcome, reason, run_id,"
@@ -1897,9 +1928,32 @@ def check(con: sqlite3.Connection) -> list[str]:
                    " AND EXISTS (SELECT 1 FROM sqlite_master WHERE name = 'resolution_checks')"):
             v.append(f"[resolve] outcome {r['id']} of {r['target_kind']} {r['target_id']} names an event but no"
                      " evidence time")
+        if q("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'market_prices'"):
+            for r in q("SELECT mp.id, mp.fetched_at, p.id pid, (SELECT MIN(f.recorded_at) FROM forecasts f"
+                       " WHERE f.target_kind = 'prediction' AND f.target_id = p.id AND f.blind = 1) committed"
+                       " FROM market_prices mp LEFT JOIN predictions p ON p.market_question_id = mp.market_question_id"):
+                # Timestamps have one-second resolution; within a second, add_market_price enforced the order.
+                if r["committed"] is None or r["committed"] > r["fetched_at"]:
+                    v.append(f"[markets] price {r['id']} was read before prediction {r['pid']} had a blind probability")
+            for r in q("SELECT f.id FROM forecasts f JOIN predictions p ON p.id = f.target_id"
+                       " WHERE f.target_kind = 'prediction' AND p.kind = 'market' AND f.blind = 1 AND EXISTS"
+                       " (SELECT 1 FROM market_prices mp WHERE mp.market_question_id = p.market_question_id"
+                       " AND mp.fetched_at < f.recorded_at)"):
+                v.append(f"[markets] blind forecast {r['id']} was given after a price was read")
+            for r in q("SELECT f.id FROM forecasts f LEFT JOIN predictions p ON f.target_kind = 'prediction'"
+                       " AND p.id = f.target_id WHERE (f.blind = 0 AND (p.kind IS NOT 'market' OR f.market_price IS NULL))"
+                       " OR (f.blind = 1 AND f.market_price IS NOT NULL)"):
+                v.append(f"[markets] forecast {r['id']}: only a market review sees a price, and names it")
+            for r in q("SELECT o.id, o.target_id FROM outcomes o JOIN predictions p ON p.id = o.target_id"
+                       " JOIN runs r ON r.id = o.run_id WHERE o.target_kind = 'prediction' AND p.kind = 'market'"
+                       " AND o.status != 'open' AND r.kind != 'human' AND (o.by_code = 0 OR o.event_id IS NOT NULL)"):
+                v.append(f"[markets] market prediction {r['target_id']} was resolved other than by its market")
         for r in q("SELECT u.id FROM pattern_uses u JOIN forecasts f ON f.id = u.forecast_id WHERE f.arm != 'memory'"):
             v.append(f"[19] pattern use {r['id']} belongs to a no_memory forecast")
-        for table in ("claims", "expectations", "predictions", "forecasts", "outcomes", "surprise_marks"):
+        scored_tables = ["claims", "expectations", "predictions", "forecasts", "outcomes", "surprise_marks"]
+        if q("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'market_prices'"):
+            scored_tables += ["market_prices", "market_questions"]
+        for table in scored_tables:
             if len(q("SELECT name FROM sqlite_master WHERE type = 'trigger' AND tbl_name = ?", table)) < 2:
                 v.append(f"[14] {table} has lost its append-only triggers")
 

@@ -53,6 +53,9 @@ wp compare [--write] [--replay DATE [--until DATE]]  # M3-5: surprise marks for 
                                    # expectations; --replay marks a past period and writes nothing; not in wp daily yet
 wp deep [--write]                  # M3-6: capped deep review of surprises, likely claims and cross-thread events;
                                    # state edits, accounting of every open expectation, new ones; not in wp daily yet
+wp markets [--write]               # M3-7: Polymarket questions on thread subjects: blind probability, then the
+                                   # price, a review when far apart, resolution by the market; not in wp daily yet
+wp directions [--write] [--topics IDS]  # M3-7 (weekly): directions across a topic's threads, with probabilities
 wp state [--write]                 # revise thread state from newly filed events; a dry run unless --write (part of wp daily)
                                    # dry runs of assign, discover and state keep their model answers in the cache
 ops/install.sh [HH:MM]             # install the daily LaunchAgent (ask the user first)

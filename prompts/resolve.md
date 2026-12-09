@@ -1,6 +1,6 @@
 ---
 name: resolve
-version: resolve-v1
+version: resolve-v2
 tier: judge
 effort: low
 ---
@@ -16,10 +16,12 @@ For each statement, one outcome:
 - For an expectation (id "exp:..."): "met" when the event gives evidence, by its criteria, that it happened on or
   before its due date; "missed" when the event shows it can no longer happen by then (cancelled, ruled out,
   overtaken); otherwise "unrelated".
+- For a direction (id "dir:..."): "true" when the event gives evidence, by its criteria, that it happened on or
+  before its due date; "false" when the event shows it can no longer happen by then; otherwise "unrelated".
 
 "unrelated" is the answer whenever the event is about something else, when it only repeats or adds reporting on
 the same story, when its sources are anonymous or hedged, or when the evidence falls short of the criteria in any
-way. A wrong "confirmed" or "met" is worse than a missed one. The reason is one sentence quoting or naming what in
+way. A wrong "confirmed", "met" or "true" is worse than a missed one. The reason is one sentence quoting or naming what in
 the event settles it, or why it does not.
 
 Reply with JSON only, one entry per statement, using the ids given:

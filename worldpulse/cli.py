@@ -389,6 +389,44 @@ def cmd_deep(args) -> int:
     return 0
 
 
+def cmd_markets(args) -> int:
+    """Prediction-market questions on what the threads are about (M3-7). A dry run unless --write."""
+    from . import llm, markets
+    from .store import Store
+    con = db.world()
+    if not args.write:
+        recs = markets.run(con, None, markets.Config(), dry_run=True)
+        print(f"{len(recs)} question(s) taken; nothing written")
+        return 0
+    store = Store(con)
+    f, r = llm.load_prompt(markets.FORECAST), llm.load_prompt(markets.REVIEW)
+    run_id = store.start_run("daily", llm.model_for(f.tier), f"{f.version}+{r.version}", note="wp markets --write")
+    report = markets.run_markets(con, run_id)
+    store.end_run(run_id, note=json.dumps({"markets": report}))
+    print(json.dumps(report, indent=1))
+    return 0
+
+
+def cmd_directions(args) -> int:
+    """Directions forming across a topic's threads (M3-7, weekly). A dry run unless --write."""
+    from . import directions, llm
+    from .store import Store
+    con = db.world()
+    ids = [int(x) for x in args.topics.split(",")] if args.topics else None
+    if not args.write:
+        recs = directions.run(con, None, directions.Config(), dry_run=True, topic_ids=ids)
+        print(f"{len(recs)} topic(s); nothing written")
+        return 0
+    store = Store(con)
+    d, f = llm.load_prompt(directions.PROMPT), llm.load_prompt("forecast")
+    run_id = store.start_run("weekly", f"{llm.model_for(d.tier)}+{llm.model_for(f.tier)}", f"{d.version}+{f.version}",
+                             note="wp directions --write")
+    report = directions.run_directions(con, run_id, topic_ids=ids)
+    store.end_run(run_id, note=json.dumps({"directions": report}))
+    print(json.dumps(report, indent=1))
+    return 0
+
+
 def cmd_correct(args) -> int:
     """Apply one correction under a human run; it is recorded (or resolved) in user.db.corrections."""
     from . import corrections as cx
@@ -717,6 +755,16 @@ def main(argv: list[str] | None = None) -> int:
                                     " and account for expectations (M3-6); a dry run unless --write; not in wp daily yet")
     s.add_argument("--write", action="store_true")
     s.set_defaults(fn=cmd_deep)
+    s = sub.add_parser("markets", help="prediction-market questions on the threads' subjects: blind probability,"
+                                       " then the price, a review when far apart, resolution by the market (M3-7);"
+                                       " a dry run unless --write")
+    s.add_argument("--write", action="store_true")
+    s.set_defaults(fn=cmd_markets)
+    s = sub.add_parser("directions", help="weekly: directions forming across a topic's threads, with probabilities"
+                                          " (M3-7); a dry run unless --write")
+    s.add_argument("--write", action="store_true")
+    s.add_argument("--topics", help="comma-separated topic ids (dry runs and writes alike)")
+    s.set_defaults(fn=cmd_directions)
 
     s = sub.add_parser("correct", help="apply a correction to the structure under a human run (M2-7)")
     cs = s.add_subparsers(dest="action", required=True)
