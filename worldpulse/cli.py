@@ -435,6 +435,15 @@ def cmd_score(args) -> int:
     return 0
 
 
+def cmd_ask(args) -> int:
+    """A question answered from the world model alone (M3-11); stored in user.db, never world.db."""
+    from . import ask
+    con = db.world()
+    out = ask.ask(con, None if args.no_save else db.user(), args.question)
+    print(json.dumps(out, indent=1) if args.json else ask.render(out, con))
+    return 0
+
+
 def cmd_patterns(args) -> int:
     """Weekly patterns from settled cases (M3-9). A dry run unless --write; --memory T shows what the memory
     arm would read for thread T."""
@@ -853,6 +862,13 @@ def main(argv: list[str] | None = None) -> int:
     s.add_argument("--seed", type=int)
     s.add_argument("--sheet", metavar="FILE", help="write a fill-in sheet instead of asking in the terminal")
     s.set_defaults(fn=cmd_audit)
+
+    s = sub.add_parser("ask", help="answer a question from the world model alone, sources and reading kept apart;"
+                                   " stored in user.db (M3-11)")
+    s.add_argument("question")
+    s.add_argument("--json", action="store_true")
+    s.add_argument("--no-save", action="store_true", help="answer without storing the question in user.db")
+    s.set_defaults(fn=cmd_ask)
 
     s = sub.add_parser("patterns", help="weekly: patterns from settled cases, their evidence and retirement (M3-9);"
                                         " a dry run unless --write")

@@ -1978,6 +1978,20 @@ _AUDIT_TARGETS = {"link": "event_threads", "candidate_link": "event_threads", "t
                   "state_point": "thread_versions"}
 
 
+def add_question(ucon: sqlite3.Connection, question: str, retrieved: dict, answer: dict, citations: dict, *,
+                 held: bool, model: str, prompt_version: str) -> int:
+    """M3-11: a question and its answer go to user.db.questions, never to world.db. Append-only."""
+    if not question.strip():
+        raise InvariantError("a question needs text")
+    if held and not model:
+        raise InvariantError("an answer from the world model names the model that wrote it")
+    cur = ucon.execute(
+        "INSERT INTO questions (question, retrieved, answer, citations, held, model, prompt_version, created_at)"
+        " VALUES (?,?,?,?,?,?,?,?)", (question, json.dumps(retrieved), json.dumps(answer), json.dumps(citations),
+                                      int(held), model, prompt_version, now()))
+    return cur.lastrowid
+
+
 def add_audit(ucon: sqlite3.Connection, kind: str, target_id: int, verdict: str, note: str | None = None, *,
               world_con: sqlite3.Connection | None = None) -> int:
     """Record the user's verdict on one sampled judgment in user.db.audits, the way

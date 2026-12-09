@@ -432,6 +432,22 @@ def score_board(series: int | None = None):
     return score.board(world(), db.user(), series_id=series)
 
 
+class QuestionIn(BaseModel):
+    question: str = Field(min_length=1, max_length=500)
+
+
+@app.post("/api/ask")
+def ask_question(q: QuestionIn):
+    """M3-11: an answer from the world model alone, sources and reading kept apart; stored in user.db."""
+    from . import ask
+    if not q.question.strip():
+        raise HTTPException(400, "ask a question")
+    try:
+        return ask.ask(world(), db.user(), q.question)
+    except RuntimeError as e:
+        raise HTTPException(502, str(e))
+
+
 @app.get("/api/health")
 def health():
     """Operational state only: when collection last succeeded and how each source is doing."""
