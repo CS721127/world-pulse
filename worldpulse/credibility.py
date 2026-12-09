@@ -262,7 +262,7 @@ def run(con: sqlite3.Connection, run_id: int | None, cfg: Config = Config(), cou
     try:
         answers = llm.complete_many(llm_con, rid, CLAIMS, batch, check_claim, workers=cfg.workers, meter=meter,
                                     **llm_options(cfg, CLAIMS))
-        asks, recs = [], []
+        asks, recs, shadows = [], [], []
         for b, a in zip(batch, answers):
             ev = b["_event"]
             rec = {"event": ev["id"], "title": ev["title"], "origins": b["origins"], "thread": b["_thread"],
@@ -275,13 +275,18 @@ def run(con: sqlite3.Connection, run_id: int | None, cfg: Config = Config(), cou
             rec["close_after"] = close_after(a["kind"], a.get("named_date"), ev["first_seen_at"])
             key = f"claim:{ev['id']}"
             memory = mem.block(b["_thread"], ev["topic_id"])
-            asks.append((rec, forecast_input(
-                [{"id": key, "statement": a["statement"], "criteria": a["criteria"], "due": rec["close_after"],
-                  "origins": b["origins"], "first_seen": ev["first_seen_at"][:10]}],
-                "FACTS\n" + b["event"] + ("\n\n" + b["card"] if b["card"] else ""),
-                memory=memory, patterns=mem.patterns(memory))))
-        probs = llm.complete_many(llm_con, rid, FORECAST, [x for _, x in asks], check_forecast, workers=cfg.workers,
-                                  meter=meter, **llm_options(cfg, FORECAST)) if asks else []
+            sts = [{"id": key, "statement": a["statement"], "criteria": a["criteria"], "due": rec["close_after"],
+                    "origins": b["origins"], "first_seen": ev["first_seen_at"][:10]}]
+            text = "FACTS\n" + b["event"] + ("\n\n" + b["card"] if b["card"] else "")
+            asks.append((rec, forecast_input(sts, text, memory=memory, patterns=mem.patterns(memory))))
+            sh = record.shadow_input(mem, memory, sts, text, "claim")
+            if sh:
+                shadows.append((rec, sh))
+        probs = llm.complete_many(llm_con, rid, FORECAST, [x for _, x in asks] + [x for _, x in shadows],
+                                  check_forecast, workers=cfg.workers, meter=meter,
+                                  **llm_options(cfg, FORECAST)) if asks else []
+        for (rec, _), p in zip(shadows, probs[len(asks):]):
+            rec["_shadow"] = record.shadow_probs(p)
     finally:
         if scratch:
             structure._keep_calls(llm_con, con, mark)
@@ -317,6 +322,10 @@ def run(con: sqlite3.Connection, run_id: int | None, cfg: Config = Config(), cou
                 fid = store.add_forecast(run_id, "claim", rec["claim_id"], rec["probability"], series_id=series,
                                          arm="memory", rationale=rec["rationale"], origins_seen=b["_n"])
                 record.record_use(store, run_id, rec["_reply"], {f"claim:{rec['event']}": fid})
+                sp = rec.get("_shadow", {}).get(f"claim:{rec['event']}")
+                if sp:
+                    store.add_forecast(run_id, "claim", rec["claim_id"], sp[0], series_id=series, arm="no_memory",
+                                       rationale=sp[1], origins_seen=b["_n"])
         except InvariantError as err:
             c["write_failed"] += 1
             rec["note"] = f"not written: {err}"

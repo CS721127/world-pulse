@@ -268,7 +268,7 @@ def run(con: sqlite3.Connection, run_id: int | None, cfg: Config = Config(), cou
                                     **llm_options(cfg, PROMPT))
         results, checked = threadstate._verified(con, llm_con, rid, batch, results, cfg, c, meter,
                                                  prompt=PROMPT, check=check_deep)
-        asks = []
+        asks, shadows = [], []
         for k, (b, res) in enumerate(zip(batch, results)):
             new = [x for x in (res or {}).get("expectations", []) if x.get("op") == "new"]
             if res is not None and new:
@@ -276,9 +276,13 @@ def run(con: sqlite3.Connection, run_id: int | None, cfg: Config = Config(), cou
                        for n, x in enumerate(new, 1)]
                 asks.append((k, credibility.forecast_input(sts, b["card"], memory=b["_memory_text"],
                                                            patterns=b["_patterns"])))
-        probs = llm.complete_many(llm_con, rid, credibility.FORECAST, [x for _, x in asks], credibility.check_forecast,
-                                  workers=cfg.workers, meter=meter,
+                sh = record.shadow_input(mem, b["_memory_text"], sts, b["card"], "expectation")
+                if sh:
+                    shadows.append((k, sh))
+        probs = llm.complete_many(llm_con, rid, credibility.FORECAST, [x for _, x in asks] + [x for _, x in shadows],
+                                  credibility.check_forecast, workers=cfg.workers, meter=meter,
                                   **llm_options(cfg, credibility.FORECAST)) if asks else []
+        shadow = {k: record.shadow_probs(p) for (k, _), p in zip(shadows, probs[len(asks):])}
     finally:
         if scratch:
             structure._keep_calls(llm_con, con, mark)
@@ -331,6 +335,10 @@ def run(con: sqlite3.Connection, run_id: int | None, cfg: Config = Config(), cou
                     xid = store.add_expectation(run_id, t, x["statement"], x["due"], x["criteria"], version_id=vid)
                     fids[f"exp:new{n}"] = store.add_forecast(run_id, "expectation", xid, x["probability"],
                                                              series_id=series, arm="memory", rationale=x["rationale_p"])
+                    sp = shadow.get(k, {}).get(f"exp:new{n}")
+                    if sp:
+                        store.add_forecast(run_id, "expectation", xid, sp[0], series_id=series, arm="no_memory",
+                                           rationale=sp[1])
                 if new_x:
                     record.record_use(store, run_id, prob[k], fids)
                 for n in res.get("pattern_notes") or []:

@@ -145,7 +145,7 @@ def run(con: sqlite3.Connection, run_id: int | None, cfg: Config = Config(), cou
     try:
         answers = llm.complete_many(llm_con, rid, PROMPT, batch, check_directions, workers=cfg.workers, meter=meter,
                                     **llm_options(cfg, PROMPT))
-        asks = []
+        asks, shadows = [], []
         for d, b, a in zip(chosen, batch, answers):
             if a and a["directions"]:
                 sts = [{"id": f"dir:{d['topic']}.{i}", "statement": x["statement"], "criteria": x["criteria"],
@@ -153,9 +153,13 @@ def run(con: sqlite3.Connection, run_id: int | None, cfg: Config = Config(), cou
                 memory = mem.block(topic=d["topic"])
                 asks.append((d, a, credibility.forecast_input(sts, b["cards"], memory=memory,
                                                               patterns=mem.patterns(memory))))
-        probs = llm.complete_many(llm_con, rid, credibility.FORECAST, [x for *_, x in asks],
+                sh = record.shadow_input(mem, memory, sts, b["cards"], "direction")
+                if sh:
+                    shadows.append((d["topic"], sh))
+        probs = llm.complete_many(llm_con, rid, credibility.FORECAST, [x for *_, x in asks] + [x for _, x in shadows],
                                   credibility.check_forecast, workers=cfg.workers, meter=meter,
                                   **llm_options(cfg, credibility.FORECAST)) if asks else []
+        shadow = {tp: record.shadow_probs(p) for (tp, _), p in zip(shadows, probs[len(asks):])}
     finally:
         _done(con, llm_con, scratch, mark)
     series = None if dry_run else store.ensure_series(run_id, llm.model_for(llm.load_prompt(credibility.FORECAST).tier),
@@ -191,6 +195,10 @@ def run(con: sqlite3.Connection, run_id: int | None, cfg: Config = Config(), cou
                         fids[f"dir:{d['topic']}.{i}"] = store.add_forecast(
                             run_id, "prediction", x["id"], x["probability"], series_id=series, arm="memory",
                             rationale=x["rationale"])
+                        sp = shadow.get(d["topic"], {}).get(f"dir:{d['topic']}.{i}")
+                        if sp:
+                            store.add_forecast(run_id, "prediction", x["id"], sp[0], series_id=series,
+                                               arm="no_memory", rationale=sp[1])
                     record.record_use(store, run_id, p, fids)
             except InvariantError as err:
                 c["write_failed"] += 1

@@ -24,6 +24,8 @@ MISS = 0.5            # a confident miss: the probability was at least this far 
 WEAK = 5              # a pattern with fewer supporting cases is labelled weak
 MAX_PATTERNS = 3
 MAX_CHARS = 1300      # about 300 tokens
+SHADOW_MIN_RESOLVED = 10   # 8.7: no shadow call until the digest holds this many cases or a pattern applies
+SHADOW_RATE = {"claim": 1.0, "market": 1.0, "expectation": 0.5, "direction": 0.5}
 
 
 def _series_key() -> tuple[str, dict]:
@@ -224,3 +226,29 @@ def record_use(store: Store, run_id: int, reply: dict, forecast_ids: dict[str, i
         return store.add_pattern_use(run_id, u["pattern"], fid, u["pattern_said"], u["history_said"], u["chose"])
     except InvariantError:
         return None
+
+
+# ---------------------------------------------------------------- shadow --
+def sampled(kind: str, key: str) -> bool:
+    """Plan 8.7 sampling: every claim and market question, half of expectations and directions; stable
+    for a given statement, so a retried call makes the same choice."""
+    import zlib
+    rate = SHADOW_RATE[kind]
+    return rate >= 1 or (zlib.crc32(key.encode()) % 1000) < rate * 1000
+
+
+def shadow_input(mem: "Memory", memory_text: str, statements: list[dict], cards_text: str, kind: str) -> dict | None:
+    """The no_memory arm's input for the same statements and cards, or None when no shadow call is due:
+    the memory block is empty, or holds fewer than ten settled cases and no pattern, or the call is not
+    sampled. Its output is stored and scored and goes nowhere else (invariant 19)."""
+    if not memory_text:
+        return None
+    if mem.figures.get("resolved", 0) < SHADOW_MIN_RESOLVED and not mem.patterns(memory_text):
+        return None
+    if not sampled(kind, "|".join(sorted(s["statement"] for s in statements))):
+        return None
+    return credibility.forecast_input(statements, cards_text)
+
+
+def shadow_probs(reply: dict | None) -> dict[str, tuple[float, str]]:
+    return {str(f["id"]): (float(f["probability"]), f["rationale"]) for f in (reply or {}).get("forecasts", [])}

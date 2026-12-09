@@ -134,7 +134,7 @@ def seed(con: sqlite3.Connection, run_id: int | None, cfg: Config = Config(), co
     try:
         answers = llm.complete_many(llm_con, rid, EXPECT, batch, check_expect, workers=cfg.workers, meter=meter,
                                     **llm_options(cfg, EXPECT))
-        asks = []
+        asks, shadows = [], []
         for t, a in zip(chosen, answers):
             if a is not None:
                 sts = [{"id": f"exp:{t}.{i}", "statement": x["statement"], "criteria": x["criteria"], "due": x["due"]}
@@ -142,9 +142,13 @@ def seed(con: sqlite3.Connection, run_id: int | None, cfg: Config = Config(), co
                 memory = mem.block(t)
                 asks.append((t, a, credibility.forecast_input(sts, cardtext[t], memory=memory,
                                                               patterns=mem.patterns(memory))))
-        probs = llm.complete_many(llm_con, rid, credibility.FORECAST, [x for *_, x in asks],
+                sh = record.shadow_input(mem, memory, sts, cardtext[t], "expectation")
+                if sh:
+                    shadows.append((t, sh))
+        probs = llm.complete_many(llm_con, rid, credibility.FORECAST, [x for *_, x in asks] + [x for _, x in shadows],
                                   credibility.check_forecast, workers=cfg.workers, meter=meter,
                                   **llm_options(cfg, credibility.FORECAST)) if asks else []
+        shadow = {t: record.shadow_probs(p) for (t, _), p in zip(shadows, probs[len(asks):])}
     finally:
         _done(con, llm_con, scratch, mark)
     store = Store(con)
@@ -174,6 +178,10 @@ def seed(con: sqlite3.Connection, run_id: int | None, cfg: Config = Config(), co
                     xid = store.add_expectation(run_id, t, x["statement"], x["due"], x["criteria"])
                     fids[f"exp:{t}.{i}"] = store.add_forecast(run_id, "expectation", xid, x["probability"],
                                                               series_id=series, arm="memory", rationale=x["rationale"])
+                    sp = shadow.get(t, {}).get(f"exp:{t}.{i}")
+                    if sp:
+                        store.add_forecast(run_id, "expectation", xid, sp[0], series_id=series, arm="no_memory",
+                                           rationale=sp[1])
                 record.record_use(store, run_id, p, fids)
             c["expectations"] += len(rec["expectations"])
         except InvariantError as err:

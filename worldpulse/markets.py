@@ -321,12 +321,17 @@ def run(con: sqlite3.Connection, run_id: int | None, cfg: Config = Config(), cou
         recs.append({"q": q, "s": s, "cards": text, "blind": None, "rationale": None, "price": None,
                      "review": None, "prediction": None, "note": None})
         asks.append(credibility.forecast_input([s], text, memory=memory, patterns=mem.patterns(memory)))
+        recs[-1]["_shadow_in"] = record.shadow_input(mem, memory, [s], text, "market")
     mark = con.execute("SELECT COALESCE(MAX(id), 0) FROM llm_calls").fetchone()[0]
     llm_con, scratch = (structure._scratch_copy(con) if dry_run else (con, None))
     rid = None if dry_run else run_id
     try:
-        probs = llm.complete_many(llm_con, rid, FORECAST, asks, credibility.check_forecast, workers=cfg.workers,
-                                  meter=meter, **llm_options(cfg, FORECAST))
+        shadows = [r for r in recs if r["_shadow_in"]]
+        probs = llm.complete_many(llm_con, rid, FORECAST, asks + [r["_shadow_in"] for r in shadows],
+                                  credibility.check_forecast, workers=cfg.workers, meter=meter,
+                                  **llm_options(cfg, FORECAST))
+        for r, p in zip(shadows, probs[len(asks):]):
+            r["_shadow"] = record.shadow_probs(p)
         series = None if dry_run else store.ensure_series(
             run_id, llm.model_for(llm.load_prompt(FORECAST).tier), credibility.scored_versions())
         for rec, p in zip(recs, probs):
@@ -349,6 +354,10 @@ def run(con: sqlite3.Connection, run_id: int | None, cfg: Config = Config(), cou
                         fid = store.add_forecast(run_id, "prediction", rec["prediction"], rec["blind"],
                                                  series_id=series, arm="memory", rationale=rec["rationale"])
                         record.record_use(store, run_id, p, {s["id"]: fid})
+                        sp = rec.get("_shadow", {}).get(s["id"])
+                        if sp:      # blind too: written before the price is read
+                            store.add_forecast(run_id, "prediction", rec["prediction"], sp[0], series_id=series,
+                                               arm="no_memory", rationale=sp[1])
                 except InvariantError as err:
                     c["write_failed"] += 1
                     rec["note"] = f"not written: {err}"
