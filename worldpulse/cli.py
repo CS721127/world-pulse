@@ -15,7 +15,8 @@ def _since(text: str) -> datetime:
 
 
 def _table(rows: list[dict], cols: list[str]) -> None:
-    widths = {c: max(len(c), *(len(str(r.get(c) if r.get(c) is not None else "")) for r in rows)) for c in cols}
+    widths = {c: max(len(c), *(len(str(r.get(c) if r.get(c) is not None else "")) for r in rows)) if rows else len(c)
+              for c in cols}
     print("  ".join(c.ljust(widths[c]) for c in cols))
     print("  ".join("-" * widths[c] for c in cols))
     for r in rows:
