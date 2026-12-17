@@ -233,12 +233,29 @@ docs/                product, architecture and design rationale
 
 ## Data and privacy
 
+**This repository contains no data.** There is no database, no dataset, no gold set, no entity list and no fetched text in it, and none in its history. What is published is the logic that builds a world model; the model itself is rebuilt from public feeds on the machine that runs it.
+
 - Everything WorldPulse knows lives in two local SQLite files: `data/world.db` (the world model) and `data/user.db` (visits, corrections, audits, questions). Both are git-ignored, and `data/` is created on first use.
 - Only public feeds are read. There is no account, no telemetry and no analytics; nothing leaves the machine except requests to those feeds and to the model backend you configure.
 - Model inputs are the titles and summaries of public items plus the world model's own rows. Preferences and reading history stay in `user.db` and never enter a prompt.
 - Fetched text is stored locally for personal use. Every item keeps its source, link and fetch method.
 
-Not distributed in this repository: the two databases, the evaluation datasets and gold sets, and the invariant test suite.
+### Rebuilding it yourself
+
+From an empty checkout, `wp ingest` and `wp daily` build the whole model from the feeds: raw items, events, threads, state and, once the judgment stages run, claims and expectations. Nothing has to be downloaded from this repository, and no file in it is a prerequisite.
+
+Some commands exist to score the pipeline against a standard someone has checked by hand, and those need a dataset you supply rather than one shipped here:
+
+| Command | What it needs |
+| --- | --- |
+| `wp eval`, `wp eval-assign`, `wp eval-discover`, `wp bench` | a gold set (`--gold FILE`); without one, `wp eval` falls back to a draft taken from your own `world.db` |
+| `wp adjudicate`, `wp export-gold` | a replay and a gold set to correct or export |
+| `wp seed-entities` | an entity list at `curation/entities_seed_v1.json`: `{"entities": [[name, kind, [aliases]], ...]}` — optional; entities also accumulate from triage |
+| `wp load-subjects`, `wp import-curation` | a curation file of your own |
+
+Generated output — review packets, exports, evaluation results — is written under `curation/` and `data/`, both ignored by git, so a rebuild never dirties the checkout.
+
+Not distributed: the two databases, the evaluation datasets and gold sets, and the invariant test suite.
 
 ## Quality
 

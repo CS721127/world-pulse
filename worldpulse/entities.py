@@ -121,7 +121,15 @@ def _reads_as_name(text: str, start: int, end: int) -> bool:
     return True
 
 
-def seed(con: sqlite3.Connection, path: Path = SEED) -> int:
+def seed(con: sqlite3.Connection, path: Path = SEED, *, required: bool = False) -> int:
+    """Load the entity list into the registry. The list is operator data and is not
+    distributed with the code, so a missing file is a no-op unless `required`:
+    entities also accumulate from triage, and a replay without the list still runs."""
+    if not path.exists():
+        if required:
+            raise FileNotFoundError(f"{path}: no entity list. Write one as "
+                                    '{"entities": [[name, kind, [aliases]], ...]} or pass a path.')
+        return 0
     store = Store(con)
     doc = json.loads(path.read_text())
     before = con.execute("SELECT COUNT(*) FROM entities").fetchone()[0]
@@ -134,7 +142,10 @@ def seed(con: sqlite3.Connection, path: Path = SEED) -> int:
 def seed_alias_changes(con: sqlite3.Connection, path: Path = SEED) -> dict[int, list[str]]:
     """Seed entities whose stored aliases lack aliases now in the seed file:
     {entity_id: the new alias list}. Additive: a stored alias is never dropped,
-    except a plain alias whose guarded form ('~X') the seed now gives."""
+    except a plain alias whose guarded form ('~X') the seed now gives.
+    No file, no changes: the list is operator data and is not distributed."""
+    if not path.exists():
+        return {}
     out = {}
     for name, _kind, aliases in json.loads(path.read_text())["entities"]:
         row = con.execute("SELECT id, aliases FROM entities WHERE name = ?", (name,)).fetchone()

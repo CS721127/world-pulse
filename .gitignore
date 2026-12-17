@@ -6,6 +6,9 @@ venv/
 # Local data: both databases, logs, evaluation output, sync state
 /data/
 
+# Generated curation output: review packets, exports, gold sets, entity lists
+/curation/
+
 # Python
 __pycache__/
 *.py[cod]

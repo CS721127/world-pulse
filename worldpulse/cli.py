@@ -194,7 +194,11 @@ def cmd_eval(args) -> int:
 def cmd_seed_entities(args) -> int:
     from . import entities
     con = db.world()
-    n = entities.seed(con)
+    try:
+        n = entities.seed(con, required=True)
+    except FileNotFoundError as e:
+        print(str(e), file=sys.stderr)
+        return 1
     rows = con.execute("SELECT id, title, summary FROM raw_items").fetchall()
     found = entities.match_items(con, rows)
     print(f"added {n} entities; {sum(1 for v in found.values() if v)} of {len(rows)} items match at least one")
@@ -752,7 +756,8 @@ def main(argv: list[str] | None = None) -> int:
     tuning(s)
     s.set_defaults(fn=cmd_eval)
 
-    s = sub.add_parser("seed-entities", help="load curation/entities_seed_v1.json and match all items")
+    s = sub.add_parser("seed-entities", help="load curation/entities_seed_v1.json and match all items"
+                                          " (write your own list; none is distributed)")
     s.set_defaults(fn=cmd_seed_entities)
 
     s = sub.add_parser("load-subjects", help="load thread subjects and new entities from curation/thread_subjects_v1.json")
