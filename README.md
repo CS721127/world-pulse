@@ -1,6 +1,6 @@
 # WorldPulse
 
-An AI-maintained, structured model of what is changing in the world.
+**An AI-maintained, structured model of what is changing in the world.**
 
 WorldPulse reads public feeds — news, papers, filings, community signals — merges what they report into events, and arranges those events into a hierarchy you can open level by level:
 
@@ -10,12 +10,52 @@ domain → topic → thread → event → source
 
 Beside the facts it records what the AI makes of them, always marked as the AI's view and always traceable back to events and original sources. It also keeps score: claims, expectations and predictions are written down before the outcome is known, then resolved against what actually happened.
 
+It runs on one machine, unattended, on a daily schedule. Everything it knows lives in two local SQLite files.
+
+---
+
+## Contents
+
+- [Why](#why)
+- [What it does](#what-it-does)
+- [How it works](#how-it-works)
+- [Design principles](#design-principles)
+- [Requirements](#requirements)
+- [Quick start](#quick-start)
+- [Running it](#running-it)
+- [Model tiers](#model-tiers)
+- [Configuration](#configuration)
+- [Command reference](#command-reference)
+- [Web app and HTTP API](#web-app-and-http-api)
+- [Repository layout](#repository-layout)
+- [Data and privacy](#data-and-privacy)
+- [Quality](#quality)
+- [Scope of this release](#scope-of-this-release)
+- [Documentation](#documentation)
+- [License](#license)
+
+## Why
+
+Information is scattered across news sites, papers, company newsrooms, filings and developer communities. Feeds are ordered by time or popularity, so events arrive alone and the reader has to connect them. Keeping up costs far more attention than the information is usually worth — and you cannot follow what you do not know to look for.
+
+WorldPulse is built on one belief: **make a complicated world clear without making people read more.** It arranges information and shows its own reading of it, but it does not decide for you what matters or what to believe. Everything it concludes traces back to events and original sources, and everything it chose to show comes with a reason.
+
 Two goals share one mechanism:
 
 - **Product.** See what is changing across many fields at a very low cost in attention, with what changed since your last visit up front.
 - **Experiment.** Find out whether an AI can keep learning about the world over time by holding a world model outside itself — updating it, correcting its own mistakes, and getting better at anticipating what comes next.
 
 The structure that makes the world easy to read is the same structure the AI uses as its long-term memory. `docs/PRODUCT.md` has the full rationale.
+
+## What it does
+
+- **Collects** from 39 public sources — official blogs and newsrooms, journals, filings, aggregators, community feeds — across four domains: AI Technology, AI Finance & Investment, Medical AI, and a shallow General domain.
+- **Merges** reports of the same occurrence into one event, keeping each source's role: origin, report or relay.
+- **Maintains** the four-layer structure: which thread an event belongs to, what a thread's state is now, what a topic's narrative says. A second model checks every state point against its sources before it is written.
+- **Shows what changed** since your last visit, ranked by weight, with change labels built in code rather than written by a model.
+- **Records the AI's own view** separately from the facts: claims with probabilities, expectations, predictions, surprise marks, and the patterns it distils from settled cases.
+- **Scores itself.** A probability is written before the outcome is known, resolution is blind to the probability being scored, and the scoreboard reports calibration and hit rate per series.
+- **Keeps people in the loop.** A model proposes narrative revisions; a person makes one current. Corrections, audits and verdicts are the operator's, and the AI's original judgement is what accuracy is computed from.
 
 ## How it works
 
@@ -40,7 +80,17 @@ threads → topics → domains          judgment layer (append-only versions)
 change_log → HTTP API → web app     what changed since your last visit
 ```
 
-Everything a model writes goes through `worldpulse/store.py`, the only module allowed to write to `world.db`. It enforces twenty invariants, and a violating write raises rather than being silently repaired. `docs/ARCHITECTURE.md` describes the layers, the storage and the invariants.
+Everything a model writes goes through `worldpulse/store.py`, the only module allowed to write to `world.db`. It enforces twenty invariants, and a violating write raises rather than being silently repaired. `docs/ARCHITECTURE.md` describes the layers, the storage and the invariants in full.
+
+## Design principles
+
+1. **Facts and judgements are stored separately.** Raw items are immutable. Everything a model concluded sits in another layer, labelled as the AI's view.
+2. **Nothing is overwritten.** A change writes a new version and stamps the old one. Corrections are new rows; the AI's original judgement is kept, and it is what accuracy is measured from.
+3. **Every summary sentence cites an event.** A state point that cites nothing is rejected before it is stored. This is the guard against hollow summaries.
+4. **Commit before reveal.** An expectation counts only against events first seen after it was recorded.
+5. **Resolution is blind.** The prompt that decides whether a claim was confirmed never sees the probability it is scoring.
+6. **A model proposes; a person decides.** Narrative proposals become current only when a human accepts them.
+7. **Nothing is silently repaired.** `wp check` re-verifies every invariant over the whole database.
 
 ## Requirements
 
@@ -74,13 +124,15 @@ cd web && npm install && npm run build && cd ..
 wp serve                      # http://127.0.0.1:8420
 ```
 
-`wp daily` is safe to re-run. A run that dies stays open and the next one resumes it; model answers that were already made come back from the cache.
+`wp daily` is safe to re-run. A run that dies stays open and the next one resumes it; model answers that were already made come back from the cache. A run that hits a usage limit stops before writing anything half-judged.
 
-## The daily run
+## Running it
+
+### The daily run
 
 | # | Stage | Who | What it does |
 | --- | --- | --- | --- |
-| 1 | ingest | code | fetch every active source since its own cursor |
+| 1 | ingest | code | fetch every active source since its own cursor; record per-source failures |
 | 2 | prepare | code | pending items, exact dedup, entity match, embeddings |
 | 3 | triage | bulk model | one structured decision per item: event or not, domain, entities, origin / report / rumour |
 | 4 | merge | judge model | only ambiguous groups: which reports describe the same event |
@@ -89,7 +141,7 @@ wp serve                      # http://127.0.0.1:8420
 | 7 | discover | judge + synth | cluster unattached events into a proposed thread; a second model gates it |
 | 8 | state | judge + synth | revise a thread's state points; a second model checks each point against its sources |
 
-A lock file keeps runs from overlapping, a token budget bounds one run, and a run that hits a usage limit stops before writing anything half-judged.
+A lock file keeps runs from overlapping, a token budget bounds one run, and a gap longer than 36 hours is recorded as a collection gap. Operational alerts are local notifications and never carry world-model content.
 
 ### Judgment stages
 
@@ -110,6 +162,12 @@ Beyond the daily run, these commands record what the AI expects and then score i
 | `wp alert` | the one content alert: marks against expectation, proposals waiting |
 
 Human decisions stay human. `wp correct`, `wp review` and `wp audit` record the operator's verdicts, and a model's narrative proposal becomes current only when a person accepts it.
+
+### Scheduling and shared databases
+
+- `ops/install.sh [HH:MM]` installs a macOS LaunchAgent that runs `wp daily` once a day; a job missed during sleep runs when the machine wakes.
+- `ops/cloud_daily.sh` runs the same pipeline on a second machine: install, pull the databases, run, check, push.
+- `wp db-pull`, `wp db-push` and `wp db-status` keep one shared snapshot of both databases on a `data` branch of the repository's own origin, with a lease on the head so only one writer at a time can replace it.
 
 ## Model tiers
 
@@ -180,6 +238,20 @@ docs/                product, architecture and design rationale
 - Fetched text is stored locally for personal use. Every item keeps its source, link and fetch method.
 
 Not distributed in this repository: the two databases, the evaluation datasets and gold sets, and the invariant test suite.
+
+## Quality
+
+- **Twenty invariants**, enforced in `worldpulse/store.py` and backed by SQLite triggers, re-verified over the whole database by `wp check`.
+- **Provenance on every row.** Each model-written row points at a run that records the real model id and the prompt versions, and every call is logged with tokens and cost.
+- **Deterministic replays.** Answers cached by prompt version, model and input hash make a replay or a resumed run free and repeatable.
+- **CI** installs the package, compiles and imports every module, and type-checks and builds the web app on every push and pull request.
+
+## Scope of this release
+
+Version 0.1 covers the full loop: collect, structure, judge, read.
+
+- **In:** unattended daily collection and curation; thread assignment, discovery and state; claims, expectations, surprise marks, deep review, market questions, directions and patterns; the scoreboard; asking; the web app and its API; scheduling and shared databases.
+- **Deliberately out:** a redesigned interface (the current one is kept stable and working), multiple users, and cross-domain candidate links.
 
 ## Documentation
 

@@ -312,7 +312,7 @@ Each stage tests one assumption. The next begins only when the previous one hold
 
 What each stage built is recorded in `CHANGELOG.md`; how the system is put together is in `docs/ARCHITECTURE.md`. (Roadmap revised 16 Nov 2026: the interface phase was added and opening up moved from M5 to M6.)
 
-**How it runs for now.** On the owner's Mac, once a day, with the AI work done through Claude Code. From M3, judgments need to come from one fixed model for the scores to mean anything; that is done by pinning the model. Whether a paid model service replaces Claude Code is decided at the end of M3, from measured cost and reliability.
+**How it runs.** On one machine, once a day, with the AI work done through Claude Code. Judgments come from one fixed model per tier, so the scores stay comparable: the model ids are pinned in configuration and recorded on every run.
 
 ## 16. Built so it can grow
 
