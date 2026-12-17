@@ -31,6 +31,7 @@ It runs on one machine, unattended, on a daily schedule. Everything it knows liv
 - [Data and privacy](#data-and-privacy)
 - [Quality](#quality)
 - [Scope of this release](#scope-of-this-release)
+- [Roadmap](#roadmap)
 - [Documentation](#documentation)
 - [License](#license)
 
@@ -252,6 +253,70 @@ Version 0.1 covers the full loop: collect, structure, judge, read.
 
 - **In:** unattended daily collection and curation; thread assignment, discovery and state; claims, expectations, surprise marks, deep review, market questions, directions and patterns; the scoreboard; asking; the web app and its API; scheduling and shared databases.
 - **Deliberately out:** a redesigned interface (the current one is kept stable and working), multiple users, and cross-domain candidate links.
+
+## Roadmap
+
+WorldPulse is built in milestones; `CHANGELOG.md` records what each one delivered. Collection, structure and judgment are built and running. What remains falls into three parts: **evidence** that the judgment layer works, **width** in what it reads, and the **interface** that was deliberately frozen while the world model behind it was still moving.
+
+| Milestone | What it adds | What it answers |
+| --- | --- | --- |
+| Live audit and the daily run | the judgment stages join `wp daily`; content alerts are sent from it | is the accuracy of the links good enough to trust? |
+| Judgment, built gate | fourteen consecutive runs with every stage active | does the whole loop hold together unattended? |
+| Judgment, evidence gate | fifty resolved forecasts in one unbroken series | do calibration and hit rate improve, and does the AI's memory help? |
+| Widening | more sources, cross-field links, a personal view | does wider input bring long-term value at an acceptable cost? |
+| Interface | the redesign, now that the model behind it has settled | does the finished product deliver the five-to-ten-minute check-in? |
+| Opening up (optional) | multiple users | decided by how personal use has gone |
+
+### Next: the live audit, then judgment in the daily run
+
+The links, threads and thread versions the pipeline has written while running live have not been checked by a person. The next step is the operator's audit of a random sample — 50 links, the threads the pipeline created, 20 thread versions — with the verdicts stored in `user.db` through `wp audit`. Until it passes, the judgment stages stay out of `wp daily` on purpose: nothing they write should rest on links nobody has looked at.
+
+Once it passes, `claims`, `compare`, `resolve`, `deep`, `markets` and the no-memory arm become stages of the daily run, `wp alert` is sent from it, and the run keeps the same guarantees it has today — resumable, budgeted, one writer.
+
+### Evidence: from "built" to "measured"
+
+The judgment layer is finished as code and unproven as measurement. Two gates remain.
+
+- **Built gate.** Fourteen consecutive daily runs with every judgment stage active and `wp check` at 0 violations; every scored judgment carrying a series and an arm; the served model matching the pinned id on every call; the share of events marked as surprises inside a 5–25% band, or the rubric revised with the reason recorded; the daily run inside its budget with throttled calls counted.
+- **Evidence gate.** At least 50 resolved scored forecasts in one unbroken series, then calibration, Brier score and hit rate reported against their baselines, and the paired comparison between the with-memory and no-memory arms with its interval. This is also where the question of the model backend is decided from the series' own numbers — throttled calls, model seconds per run, list price — rather than assumed. A move to a paid API adds a second backend behind `llm.py` and starts a new series.
+
+A wrong link is worse than no link, so if the audit or the numbers fail, the earlier stage is fixed first.
+
+### Widening
+
+Depth before breadth: the existing domains get wider before any new domain is admitted.
+
+- **Source trials.** Each candidate source runs for a week in a scratch database through ingest, triage and merge, and is admitted only when its unique events per thousand tokens clear a threshold set from the median of the current sources. Candidates, in order: more company newsrooms, arXiv filtered to tracked entities and thread keywords, ClinicalTrials.gov, 8-K filings for tracked companies, more medical journals. Every trial's figures are recorded.
+- **Cross-field candidate links.** Weekly, the synthesis tier may record a link between two threads in different topics that share entities or co-occurring events. A link is always marked as the AI's inference, carries its rationale and the events behind it, and can be revoked. It never moves an event and never merges threads, so nothing is shown twice. With it comes a counterfactual note: for a high-impact open claim, which other threads would be affected if it were true.
+- **A personal view.** In `user.db` only: followed domains, topics, entities and threads, plus what has been read. Ranking is code — no preference ever enters a model prompt — and every thread shown carries one reason: you follow it, it is a major change, or it is a new signal across fields. Major changes and cross-field signals are always included whatever the follows say, and the complete view stays one switch away, unranked.
+- **Topic list changes.** From accumulated suggestions and from topics where unattached events pile up, the weekly run proposes additions, splits and removals. A person confirms; nothing changes in the topic list without a human run.
+- **Cost at the new scale.** The triage and assignment benchmarks are repeated on the wider input, and the funnel is re-read. Vector search stays brute-force inside the lookback window unless the prepare stage exceeds a minute.
+- **A new domain, later.** Not part of this milestone. When it comes, a domain is admitted by checklist: at least five trialled sources, a reference outlet, a seed topic list, two weeks of backfill curated and reviewed by hand, then live.
+
+### Interface
+
+The interface was frozen on purpose while the world model was being built, and it has been kept working and unchanged ever since. The redesign starts with one decision — the layout — chosen between a map, a briefing and a column view, and re-measured on current data rather than on the early data the options were first compared on.
+
+Everything it needs is already in the API:
+
+- live change notes with their weight ladder, pending narrative proposals, and candidate links visibly different from formal ones;
+- surprise marks first and at the top of the ladder; credibility as a level with the number on demand; the life of a rumour; each thread's expectations beside the AI's track record on similar calls;
+- the scoreboard, the question box, and content-alert settings;
+- the personal and complete views one switch apart, why each thread is shown, and cross-field links marked as inference;
+- correcting structure in place — relink, merge, split, reject — and the weekly review as a screen instead of commands.
+
+Kept from today: the distinct treatment of the AI's view, citation links from state points to events, source rows with their roles, and light and dark themes. The exit is the walk-through in `docs/PRODUCT.md` working end to end in five to ten minutes, with the comparison between the structure view and a plain chronological list repeated on live data.
+
+### Opening up (optional, not planned)
+
+Multiple users would need accounts and a per-user store in place of the single `user.db`, a hosted server, the paid API backend — a personal subscription cannot serve other people — display limits for high-risk unverified claims, a licence review of every source, and a decision on Postgres. The separations kept from the start (world model apart from user data, complete source records, written credibility rules, the API between data and display) make this an extension rather than a rebuild. It is decided by how personal use goes.
+
+### Also on the list
+
+- **A code check of state points against their sources.** A second model verifies every point before it is written, but a model can still misread a correct source, and raising effort did not help. A verification pass that reads the cited sources directly is the next candidate.
+- **Merge recall on the hand-checked set.** Three large events remain genuinely ambiguous and are left for the operator's ruling; the number moves once they are settled.
+- **Full article text for the deep path**, if stored summaries turn out to be too thin for state updates.
+- **Not scheduled:** new domains beyond the four, and languages other than English.
 
 ## Documentation
 
