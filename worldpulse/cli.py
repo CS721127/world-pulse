@@ -739,7 +739,8 @@ def main(argv: list[str] | None = None) -> int:
         s.add_argument("--top-k", dest="top_k", type=int)
         s.add_argument("--triage-chunk", dest="triage_chunk", type=int)
 
-    s = sub.add_parser("daily", help="run the M1 pipeline once: ingest, triage, merge, apply, report")
+    s = sub.add_parser("daily", help="run the pipeline once: ingest, prepare, triage, merge, apply, assign,"
+                                     " discover, state, report")
     s.add_argument("--skip-ingest", action="store_true", help="process stored items only")
     s.add_argument("--source", action="append", help="ingest only these source keys (repeatable)")
     s.add_argument("--dry-run", action="store_true", help="run stages 2-5 on a copy and print what would be written")
@@ -763,7 +764,7 @@ def main(argv: list[str] | None = None) -> int:
     s.add_argument("--dry-run", action="store_true")
     s.set_defaults(fn=cmd_rematch_entities)
 
-    s = sub.add_parser("assign", help="assign events to threads; a dry run unless --write (M2-4: not yet cleared to write)")
+    s = sub.add_parser("assign", help="assign events to threads; a dry run unless --write (part of wp daily)")
     s.add_argument("--write", action="store_true", help="write judgments and links to world.db")
     s.set_defaults(fn=cmd_assign)
 
@@ -782,7 +783,7 @@ def main(argv: list[str] | None = None) -> int:
     s.set_defaults(fn=cmd_state)
 
     s = sub.add_parser("claims", help="claims and first probabilities for new unverified events (M3-3);"
-                                      " a dry run unless --write; not part of wp daily yet")
+                                      " a dry run unless --write; not part of wp daily")
     s.add_argument("--write", action="store_true", help="store them (events first seen in the last 3 days only)")
     s.add_argument("--days", type=float, default=3, help="dry run: events first seen within this many days")
     s.add_argument("--all", action="store_true", help="dry run: every unverified live event with no claim")
@@ -790,19 +791,19 @@ def main(argv: list[str] | None = None) -> int:
     s.set_defaults(fn=cmd_claims)
 
     s = sub.add_parser("resolve", help="new evidence against open claims and expectations (M3-4); a dry run"
-                                       " unless --write; not part of wp daily yet")
+                                       " unless --write; not part of wp daily")
     s.add_argument("--write", action="store_true")
     s.add_argument("--days", type=float, default=3, help="events first seen within this many days are paired")
     s.add_argument("--events", help="only these event ids, comma-separated")
     s.set_defaults(fn=cmd_resolve)
 
     s = sub.add_parser("expect", help="first expectations with probabilities for active threads that have none"
-                                      " (M3-5); a dry run unless --write; not part of wp daily yet")
+                                      " (M3-5); a dry run unless --write; not part of wp daily")
     s.add_argument("--write", action="store_true")
     s.set_defaults(fn=cmd_expect)
 
     s = sub.add_parser("compare", help="surprise marks for new events on threads with open expectations (M3-5);"
-                                       " a dry run unless --write; not part of wp daily yet")
+                                       " a dry run unless --write; not part of wp daily")
     s.add_argument("--write", action="store_true")
     s.add_argument("--replay", metavar="DATE", help="seed from the state as of DATE and mark the events after it;"
                                                     " writes nothing")
@@ -810,7 +811,7 @@ def main(argv: list[str] | None = None) -> int:
     s.set_defaults(fn=cmd_compare)
 
     s = sub.add_parser("deep", help="the deep path: surprises, likely claims and multi-thread events rewrite state"
-                                    " and account for expectations (M3-6); a dry run unless --write; not in wp daily yet")
+                                    " and account for expectations (M3-6); a dry run unless --write; not part of wp daily")
     s.add_argument("--write", action="store_true")
     s.set_defaults(fn=cmd_deep)
     s = sub.add_parser("markets", help="prediction-market questions on the threads' subjects: blind probability,"

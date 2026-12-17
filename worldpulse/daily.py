@@ -1,11 +1,14 @@
-"""wp daily: one unattended run of the M1 pipeline.
+"""wp daily: one unattended run of the pipeline.
 
     1 ingest   code    fetch every active source since its own cursor
     2 prepare  code    pending items, exact dedup, entity match, embed
     3 triage   bulk    structured decisions per item
     4 merge    judge   only ambiguous groups
     5 apply    code    events and sources through store.py
-    6 report   code    counts per stage, tokens, duration, failures
+    6 assign   judge   events to threads
+    7 discover judge   new threads among the events no thread holds
+    8 state    judge   thread state revised from newly filed events
+    9 report   code    counts per stage, tokens, duration, failures
 
 A lock file keeps runs from overlapping. A run that dies stays open (ended_at
 NULL) and the next `wp daily` resumes it under the same run id; finished
