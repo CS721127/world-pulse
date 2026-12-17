@@ -2,6 +2,8 @@
 name = "worldpulse"
 version = "0.1.0"
 description = "AI-maintained structured world model"
+readme = "README.md"
+license = { text = "MIT" }
 requires-python = ">=3.11"
 dependencies = ["httpx", "feedparser", "fastapi", "uvicorn[standard]", "numpy", "fastembed"]
 

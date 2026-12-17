@@ -1,9 +1,8 @@
 # WorldPulse
 
-A personal, AI-maintained, structured model of what is changing in the world.
-Read `docs/PRODUCT.md` (what and why), then `docs/IMPLEMENTATION_PLAN_M0_M1.md`
-and `docs/IMPLEMENTATION_PLAN_M2_PLUS.md` (what to build, in what order, how to know it is done). The Chinese feasibility
-document in `docs/` holds the architecture reasoning.
+An AI-maintained, structured model of what is changing in the world.
+Read `README.md` (start here), `docs/PRODUCT.md` (what and why) and
+`docs/ARCHITECTURE.md` (how it is built, and the twenty invariants).
 
 This file holds process only. Nothing about the state of the world belongs here,
 in Claude Code memory, or in session context: the world model lives in `data/world.db`.
@@ -26,11 +25,12 @@ wp review [accept|edit|reject ID ["text"]]  # list or decide narrative proposals
 wp correct ACTION ... [--correction ID] [--reason R]  # link, unlink [--revise-state], merge-events, split-event,
                                    # move-event, status, reject-thread, merge-threads, rename-thread, resolution (human runs only:
                                    # never apply one in the user's name without their say)
-wp audit links|threads|state|missed [--sheet F]; wp audit import F; wp audit report  # the user's verdicts (M2-10): labels
+wp audit links|threads|state|missed [--sheet F]; wp audit import F; wp audit report  # the user's verdicts: labels
                                    # only, never filled in by a model
 wp verify-state                    # check every current state point against its sources (report only; model calls)
 wp adjudicate                      # blind model judgment of every replay-vs-draft dispute → corrections file
-wp daily [--dry-run|--skip-ingest] # M1 pipeline: ingest, triage, merge, apply, report (logs in data/logs/)
+wp daily [--dry-run|--skip-ingest] # the pipeline: ingest, prepare, triage, merge, apply, assign, discover, state
+                                   # (logs in data/logs/)
 wp eval                            # replay the M0 window in data/eval/replay.db, score against the gold set
 wp llm-probe                       # per-call token/time overhead of each model tier, cache check
 wp cost [--all|--days N] [--budget T] [--db F]  # model use per day and stage (read-only, applies no migration)
@@ -39,30 +39,30 @@ wp load-subjects [FILE] [--dry-run]   # thread subjects and new entities from cu
 wp rematch-entities [--dry-run]    # recompute item entities with the current matcher (keeps what triage named)
 wp bench STAGE [--estimate] [--repeat N] [--configs F]  # a stage under several model settings; --estimate calls no model
 wp route-eval                      # routing recall on current thread links (read-only, no model)
-wp assign [--write]                # assign events to threads; a dry run unless --write (part of wp daily since M2-4)
+wp assign [--write]                # assign events to threads; a dry run unless --write (part of wp daily)
 wp eval-assign [--rescore F]       # replay assign on the date split and score it (model calls; --rescore makes none)
 wp discover [--write]              # new threads among events no thread holds; a dry run unless --write (part of wp daily):
                                    # proposed by one model, judged by another (prompts/gate.md), points checked
 wp eval-discover [--db F]          # discovery from nothing on a scratch copy, scored against the threads (model calls)
-wp claims [--write] [--all|--days N|--events IDS]  # M3-3: a claim and a probability per new unverified event;
-                                   # a dry run unless --write (writes take events first seen in the last 3 days); not in wp daily yet
-wp resolve [--write] [--days N] [--events IDS]  # M3-4: new verified events against open claims and expectations
-                                   # (blind); closes what timed out; a dry run unless --write; not in wp daily yet
-wp expect [--write]                # M3-5: first expectations (with probabilities) for active threads that have none
-wp compare [--write] [--replay DATE [--until DATE]]  # M3-5: surprise marks for new events on threads with open
-                                   # expectations; --replay marks a past period and writes nothing; not in wp daily yet
-wp deep [--write]                  # M3-6: capped deep review of surprises, likely claims and cross-thread events;
-                                   # state edits, accounting of every open expectation, new ones; not in wp daily yet
-wp markets [--write]               # M3-7: Polymarket questions on thread subjects: blind probability, then the
-                                   # price, a review when far apart, resolution by the market; not in wp daily yet
-wp directions [--write] [--topics IDS]  # M3-7 (weekly): directions across a topic's threads, with probabilities
-wp score [--series N] [--json]     # M3-8: the scoreboard by code (also GET /api/score); read-only
-wp patterns [--write] [--all] [--memory T]  # M3-9 (weekly): patterns from settled cases; --memory shows what
+wp claims [--write] [--all|--days N|--events IDS]  # a claim and a probability per new unverified event;
+                                   # a dry run unless --write (writes take events first seen in the last 3 days); not in wp daily
+wp resolve [--write] [--days N] [--events IDS]  # new verified events against open claims and expectations
+                                   # (blind); closes what timed out; a dry run unless --write; not in wp daily
+wp expect [--write]                # first expectations (with probabilities) for active threads that have none
+wp compare [--write] [--replay DATE [--until DATE]]  # surprise marks for new events on threads with open
+                                   # expectations; --replay marks a past period and writes nothing; not in wp daily
+wp deep [--write]                  # capped deep review of surprises, likely claims and cross-thread events;
+                                   # state edits, accounting of every open expectation, new ones; not in wp daily
+wp markets [--write]               # Polymarket questions on thread subjects: blind probability, then the
+                                   # price, a review when far apart, resolution by the market; not in wp daily
+wp directions [--write] [--topics IDS]  # weekly: directions across a topic's threads, with probabilities
+wp score [--series N] [--json]     # the scoreboard by code (also GET /api/score); read-only
+wp patterns [--write] [--all] [--memory T]  # weekly: patterns from settled cases; --memory shows what
                                    # the memory arm reads for thread T (record digest and patterns)
-wp ask "QUESTION" [--json] [--no-save]  # M3-11: answer from the world model alone (sources and reading apart);
+wp ask "QUESTION" [--json] [--no-save]  # answer from the world model alone (sources and reading apart);
                                    # stored in user.db, nothing about it in world.db; also POST /api/ask
-wp alert [--after RUN] [--send]    # M3-12: the one content alert (marks against expectation, waiting proposals);
-                                   # prints it unless --send; not in wp daily yet
+wp alert [--after RUN] [--send]    # the one content alert (marks against expectation, waiting proposals);
+                                   # prints it unless --send; not in wp daily
 wp state [--write]                 # revise thread state from newly filed events; a dry run unless --write (part of wp daily)
                                    # dry runs of assign, discover and state keep their model answers in the cache
 ops/install.sh [HH:MM]             # install the daily LaunchAgent (ask the user first)
@@ -71,16 +71,18 @@ wp db-pull [--force] / wp db-push [--note N] / wp db-status  # shared snapshot o
 ops/cloud_daily.sh                 # the daily cloud run: install, db-pull, wp daily, db-push
 WP_RUN_TOKEN_BUDGET=N wp daily      # token budget of one run (default in daily.py; 0 for none); spent → partial, resumes
 wp serve                           # API + built web app on http://127.0.0.1:8420
-python -m pytest -q tests          # invariant tests
+python -m pytest -q tests          # invariant tests (the suite is not distributed with this repository)
 cd web && npm run dev              # frontend dev server (proxies /api to wp serve)
 cd web && npm run build            # build into web/dist, served by wp serve
 ```
+
+The `curation/` files named above are local datasets. They are not distributed with this repository.
 
 ## Rules
 
 - `worldpulse/store.py` is the only module that writes to `world.db`. SQLite
   triggers in `schema_world.sql` back it up. Never write SQL against world.db elsewhere.
-- Invariants (plan section 4), in brief:
+- Invariants, in brief (the full list, 1–20, is in `docs/ARCHITECTURE.md`):
   1. raw items are immutable facts;
   2. topic narratives and thread states are append-only versions;
   3. a raw item backs at most one event;
@@ -97,24 +99,22 @@ cd web && npm run build            # build into web/dist, served by wp serve
       makes a topic narrative current;
   13. corrections that merge or split write new rows and retire old ones; nothing is deleted, and
       the AI's original judgment rows are what accuracy is computed from.
-  Invariants 14–20 (M3 and M4) are in the M2+ plan, section 6.2.
+  14–20: scored judgments are append-only and belong to a series; none is written on history;
+  resolution is blind; every open expectation is accounted for; judgments are never evidence;
+  the shadow arm changes nothing; personal data stays out of the world model and its prompts.
 - Every model-written row points at a run recording the real model id and prompt version.
 - All model calls go through `worldpulse/llm.py` (prompts in `prompts/`, versioned in front matter).
   Change a prompt's text → bump its version, or the cache returns the old answers.
 - State points are checked by a separate model (`worldpulse/verify.py`) against their sources before they are written.
   It judges faithfulness, not truth. Unverified reports are kept, attributed and marked; never drop them or tell them as fact.
-- A new thread is one story whose steps follow from each other with something pending; not a company theme (user, 2026-11-24).
+- A new thread is one story whose steps follow from each other with something pending; not a company theme.
 - Read a model's edit against its sources, not its style, before calling it good.
 - Schema changes are new numbered files in `worldpulse/migrations/`; never edit an applied one.
   A file named `NNN_*.sql` there is applied to the real database by the next connect, including
   the running `wp serve`: keep drafts under another name and back up before renaming.
-- M2 is in progress (see "Found while building" in the M2+ plan). M2 assigns events to threads
-  but writes no surprise mark, probability or prediction (that is M3).
 - Change labels in the UI are built from `change_log` by code, never written by a model.
 - Only requests to sec.gov carry the contact address from `.env`. Never print it or commit `.env`.
 - Never disable TLS verification (the system Python has no CA bundle; use httpx).
-- Ask the user before `git init`, before every commit, before adding a paid service,
-  and before changing a decision listed in section 2 of either plan.
-- The web UI is frozen until M5: keep it building and loading, add API fields without renaming,
+- The web UI is stable: keep it building and loading, add API fields without renaming,
   and expose new data through the API and the CLI.
-- When the plan turns out to be wrong (an endpoint moved, a flag was renamed), fix the plan in the same change.
+- Documentation, comments and commit messages are in English.

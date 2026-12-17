@@ -1,16 +1,27 @@
-.venv/
+# Local environment and secrets
 .env
-data/*.db*
-node_modules/
-web/dist/
+.venv/
+venv/
+
+# Local data: both databases, logs, evaluation output, sync state
+/data/
+
+# Python
 __pycache__/
+*.py[cod]
 *.egg-info/
 .pytest_cache/
+.ruff_cache/
+
+# Node and the web build
+node_modules/
+web/dist/
+
+# Editors, OS and agent tooling
 .DS_Store
-data/logs/
-data/eval/
-data/daily.lock
-data/bench/
-data/sync.json
-data/sync-repo/
-data/ask/
+.idea/
+.vscode/
+.claude/
+.workbuddy/
+.tmp*/
+*.log

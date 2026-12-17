@@ -2,7 +2,7 @@
 
 First written 2 Nov 2026 · Revised 11 Nov 2026
 
-This document says what WorldPulse is and why. How it gets built is in `IMPLEMENTATION_PLAN_M0_M1.md` and `IMPLEMENTATION_PLAN_M2_PLUS.md`; the engineering reasoning behind that plan is in `FEASIBILITY_AND_ARCHITECTURE.md`. The original Chinese version of this document is kept in `archive/`.
+This document says what WorldPulse is and why. How it is built is in `docs/ARCHITECTURE.md`; the engineering reasoning behind the design is in `docs/FEASIBILITY_AND_ARCHITECTURE.md`.
 
 ---
 
@@ -310,7 +310,7 @@ Each stage tests one assumption. The next begins only when the previous one hold
 | **M5 · Interface** | The redesign of the display, postponed until the world model behind it is settled. Until then the existing interface is kept working and unchanged. | Does the finished product deliver the five-to-ten-minute check-in? |
 | **M6 · Opening up (optional)** | Multiple users. | Decided by how well personal use has gone. |
 
-M0 and M1 are specified in `IMPLEMENTATION_PLAN_M0_M1.md`; M2 onward in `IMPLEMENTATION_PLAN_M2_PLUS.md`. (Roadmap revised 16 Nov 2026: the interface phase was added and opening up moved from M5 to M6.)
+What each stage built is recorded in `CHANGELOG.md`; how the system is put together is in `docs/ARCHITECTURE.md`. (Roadmap revised 16 Nov 2026: the interface phase was added and opening up moved from M5 to M6.)
 
 **How it runs for now.** On the owner's Mac, once a day, with the AI work done through Claude Code. From M3, judgments need to come from one fixed model for the scores to mean anything; that is done by pinning the model. Whether a paid model service replaces Claude Code is decided at the end of M3, from measured cost and reliability.
 
@@ -362,7 +362,7 @@ In this document "world model" means the cognitive world model WorldPulse mainta
 | --- | --- |
 | Who writes topic narratives, and how often? | The AI proposes, a person confirms. Not on a schedule: a revision is proposed when evidence against the current narrative has accumulated, and handled in a weekly review. Every version is kept. |
 | Probability or levels for credibility and projections? | Stored as a probability, which scoring requires. Shown as a level, with the number available on demand. |
-| Which domains and sources first? | Section 9; the verified source list is in the implementation plan. |
+| Which domains and sources first? | Section 9; the verified source list is in `worldpulse/sources.py`. |
 | When is a rumour closed for lack of follow-up? | Section 7. |
 | How visible is the AI's view? | Shown beside the facts, clearly labelled, with reasoning and track record (section 6). |
 | Can you ask it questions? | Yes, second to browsing, answered only from the world model (section 10). |
